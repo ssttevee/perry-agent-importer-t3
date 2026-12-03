@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import type { AttachmentStore } from "../reader/attachments.ts";
 import type { T3Item, T3Run, T3Thread } from "../reader/t3.ts";
-import { SessionBuilder, ZERO_USAGE, type Entry } from "./builder.ts";
+import { SessionBuilder, ZERO_USAGE, type Entry, type SourceOrdinal } from "./builder.ts";
 import { DEFAULT_COMPACTION, planCompaction, type CompactionOptions } from "./compaction.ts";
+import { maskValue, type MaskStats } from "./mask.ts";
 import {
   byteLength, capText, clip, isoTime, neutralizeRefs, sha, stripControl,
 } from "./util.ts";
@@ -26,6 +27,11 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 
 export class ConvertError extends Error {}
 
+const DEFAULT_NOTE =
+  "This thread comes from T3 Code. An import tool converted it. " +
+  "Paths in old tool calls name files on another machine. Tool calls in the history can name tools that you do not have. " +
+  "Thinking blocks and exact tool schemas are not kept.";
+
 export interface AttachmentOut {
   /** The name in `attachments/<key>/<name>`. */
   name: string;
@@ -41,6 +47,17 @@ export interface DelegateCall {
 export interface ConvertOptions {
   contextWindow?: number;
   compaction?: Partial<Omit<CompactionOptions, "contextWindow">>;
+  /** Mask common secret patterns in the text. The counts go into this object. */
+  mask?: MaskStats;
+}
+
+/** A thread that the tool attaches to this thread with a `delegate` call that it adds. */
+export interface SyntheticDelegate {
+  childThreadId: string;
+  /** The title of the child, as the call shows it. */
+  title: string;
+  /** The old parent of the child in T3. */
+  oldParentTitle: string;
 }
 
 export interface ConvertInput {
@@ -51,6 +68,14 @@ export interface ConvertInput {
   items: T3Item[];
   attachments: AttachmentStore;
   options?: ConvertOptions;
+  /** For a fork or a side chat: the lines of the parent file after the header, up to the fork entry. */
+  prefixLines?: string[];
+  /** A reference to an attachment in an item up to this ordinal becomes a text note. A child copies these lines. */
+  refCutoff?: number;
+  /** Children that get a `delegate` call that the tool adds at the end of the file. */
+  syntheticDelegates?: SyntheticDelegate[];
+  /** The text of the first note of the file. */
+  note?: string;
 }
 
 export interface ConvertResult {
@@ -60,7 +85,15 @@ export interface ConvertResult {
   attachments: AttachmentOut[];
   warnings: string[];
   delegateCalls: DelegateCall[];
+  /** The calls that the tool added for `syntheticDelegates`. */
+  syntheticCalls: DelegateCall[];
   entryCount: number;
+  /** The lines of the file after the header. The copied lines come first. */
+  lines: string[];
+  /** The id of each entry, in the order of `lines`. */
+  entryIds: string[];
+  /** The place of each entry in the source thread, in the order of `lines`. */
+  entryOrdinals: SourceOrdinal[];
 }
 
 interface ImageData {
@@ -131,10 +164,13 @@ class Converter {
   readonly warnings: string[] = [];
   readonly attachments: AttachmentOut[] = [];
   readonly delegateCalls: DelegateCall[] = [];
+  readonly syntheticCalls: DelegateCall[] = [];
   private readonly callIds = new Set<string>();
   private readonly runById: Map<string, T3Run>;
   private blocks: any[] = [];
   private bufferTime = "";
+  private bufferOrdinal = -1;
+  private refNotes = 0;
   private bufferProvider = "";
   private bufferModel = "";
   private cuts = 0;
@@ -143,7 +179,7 @@ class Converter {
   private skippedBig = 0;
 
   constructor(private readonly input: ConvertInput) {
-    this.builder = new SessionBuilder(input.thread.id);
+    this.builder = new SessionBuilder(input.thread.id, (input.prefixLines ?? []).map((l) => JSON.parse(l) as Entry));
     this.runById = new Map(input.runs.map((r) => [r.id, r]));
   }
 
@@ -198,6 +234,8 @@ class Converter {
   private flush(stop: "stop" | "toolUse"): void {
     if (this.blocks.length === 0) return;
     const time = this.bufferTime;
+    const saved = this.builder.ordinal;
+    this.builder.ordinal = this.bufferOrdinal;
     this.builder.add("message", {
       message: {
         role: "assistant",
@@ -210,10 +248,12 @@ class Converter {
         timestamp: this.ms(time),
       },
     }, time);
+    this.builder.ordinal = saved;
     this.blocks = [];
   }
 
   private startBuffer(item: T3Item): void {
+    this.bufferOrdinal = item.ordinal;
     if (this.blocks.length > 0) return;
     const w = this.who(item);
     this.bufferTime = this.time(item);
@@ -286,6 +326,7 @@ class Converter {
       seen.add(att.id);
       const label = clip(stripControl(String(att.name ?? att.id)).replace(/[<>]/g, "_"), 120) || "file";
       const found = this.input.attachments.find(att.id);
+      const copied = this.input.refCutoff !== undefined && item.ordinal <= this.input.refCutoff;
       if (!found) {
         this.missingFiles++;
         parts.push(`[attachment not available: ${label}]`);
@@ -304,6 +345,12 @@ class Converter {
       if (found.size > LIMITS.attachmentBytes) {
         this.skippedBig++;
         parts.push(`[file omitted: ${label}, ${found.size} bytes, over the limit of 25 MiB]`);
+        return;
+      }
+      if (copied) {
+        // A child file copies this line. A reference to an attachment of this thread would be wrong there.
+        this.refNotes++;
+        parts.push(`[attachment not included, because a child thread copies this message: ${label}]`);
         return;
       }
       const name = this.attachmentName(label);
@@ -412,14 +459,12 @@ class Converter {
     this.builder.add("custom_message", {
       customType: "t3-import",
       display: true,
-      content:
-        "This thread comes from T3 Code. An import tool converted it. " +
-        "Paths in old tool calls name files on another machine. Tool calls in the history can name tools that you do not have. " +
-        "Thinking blocks and exact tool schemas are not kept.",
+      content: this.input.note ?? DEFAULT_NOTE,
     }, created);
 
     for (const item of this.input.items) {
       if (!this.included(item)) continue;
+      this.builder.ordinal = item.ordinal;
       const p = item.payload;
       switch (item.type) {
         case "user_message":
@@ -479,7 +524,43 @@ class Converter {
       }
     }
     this.flush("stop");
+    this.builder.ordinal = null;
+    this.addSyntheticDelegates();
     this.addWarnings();
+  }
+
+  /** Add a `delegate` call and its result for each child that has no call in this file. */
+  private addSyntheticDelegates(): void {
+    for (const child of this.input.syntheticDelegates ?? []) {
+      const last = this.builder.entries[this.builder.entries.length - 1]!;
+      const time = isoTime(last.timestamp, this.thread.createdAt);
+      let id = `t3-link-${sha(child.childThreadId).slice(0, 24)}`;
+      for (let n = 2; this.callIds.has(id); n++) id = `t3-link-${sha(child.childThreadId).slice(0, 20)}-${n}`;
+      this.callIds.add(id);
+      const title = clip(stripControl(child.title), 200);
+      this.builder.add("message", {
+        message: {
+          role: "assistant",
+          content: [{
+            type: "toolCall", id, name: "delegate",
+            arguments: { task: `A thread of T3 Code that was a child of "${clip(stripControl(child.oldParentTitle), 200)}".`, title },
+          }],
+          api: "t3-import",
+          provider: `t3-${this.thread.provider}`,
+          model: this.thread.model ?? "unknown",
+          usage: structuredClone(ZERO_USAGE),
+          stopReason: "toolUse",
+          timestamp: this.ms(time),
+        },
+      }, time);
+      this.builder.add("message", {
+        message: {
+          role: "toolResult", toolCallId: id, toolName: "delegate", isError: false, timestamp: this.ms(time),
+          content: [{ type: "text", text: `The import added this link. The thread "${title}" was a child of "${clip(stripControl(child.oldParentTitle), 200)}" in T3. It is a delegate of this thread in Perry.` }],
+        },
+      }, time);
+      this.syntheticCalls.push({ childThreadId: child.childThreadId, toolCallId: id });
+    }
   }
 
   private addWarnings(): void {
@@ -487,6 +568,7 @@ class Converter {
     if (this.cuts > 0) this.warnings.push(`${label}: ${this.cuts} long text(s) or tool result(s) were cut.`);
     if (this.omittedImages > 0) this.warnings.push(`${label}: ${this.omittedImages} tool image(s) were replaced by text notes.`);
     if (this.skippedBig > 0) this.warnings.push(`${label}: ${this.skippedBig} file(s) or image(s) were too large and are text notes.`);
+    if (this.refNotes > 0) this.warnings.push(`${label}: ${this.refNotes} attachment(s) are text notes, because a fork or a side chat copies the message.`);
     if (this.missingFiles > 0) this.warnings.push(`${label}: ${this.missingFiles} attachment file(s) were not available and are text notes.`);
   }
 }
@@ -522,6 +604,7 @@ export function convertThread(input: ConvertInput): ConvertResult {
   });
   const last = c.builder.entries[c.builder.entries.length - 1]!;
   if (plan) {
+    c.builder.ordinal = null;
     c.builder.add("compaction", {
       summary: plan.summary,
       firstKeptEntryId: plan.firstKeptEntryId,
@@ -540,13 +623,21 @@ export function convertThread(input: ConvertInput): ConvertResult {
     timestamp: isoTime(input.thread.createdAt, input.thread.createdAt),
     cwd: "/", // Perry replaces it. The path of this machine stays out of the bundle.
   };
-  const lines = [JSON.stringify(header), ...c.builder.entries.map(fitLine)];
+  // The copied lines stay as they are, byte for byte. Only the own entries are masked and checked.
+  const copied = input.prefixLines ?? [];
+  const mask = options.mask;
+  const own = c.builder.entries.slice(copied.length).map((entry) => fitLine(mask ? maskValue(entry, mask) : entry));
+  const lines = [...copied, ...own];
   return {
     sessionId,
-    jsonl: lines.join("\n") + "\n",
+    jsonl: [JSON.stringify(header), ...lines].join("\n") + "\n",
     attachments: c.attachments,
     warnings: c.warnings,
     delegateCalls: c.delegateCalls,
+    syntheticCalls: c.syntheticCalls,
     entryCount: c.builder.entries.length,
+    lines,
+    entryIds: c.builder.entries.map((e) => e.id),
+    entryOrdinals: c.builder.ordinals,
   };
 }

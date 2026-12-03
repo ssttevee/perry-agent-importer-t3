@@ -14,17 +14,17 @@ beforeAll(() => {
 });
 afterAll(() => temp.cleanup());
 
-function cli(...argv: string[]): { code: number; out: string; err: string } {
+async function cli(...argv: string[]): Promise<{ code: number; out: string; err: string }> {
   let out = "";
   let err = "";
-  const code = run(argv, { out: (t) => (out += t), err: (t) => (err += t) });
+  const code = await run(argv, { out: (t) => (out += t), err: (t) => (err += t) });
   return { code, out, err };
 }
 const withDb = (...argv: string[]) => cli(...argv, "--db", fixture.dataDir);
 
 describe("list", () => {
-  test("groups the root threads by project and hides archived, deleted and child threads", () => {
-    const r = withDb("list");
+  test("groups the root threads by project and hides archived, deleted and child threads", async () => {
+    const r = await withDb("list");
     expect(r.code).toBe(0);
     const lines = r.out.trimEnd().split("\n");
     const heads = lines.filter((l) => !l.startsWith("  "));
@@ -38,22 +38,22 @@ describe("list", () => {
     for (const hidden of [IDS.archived, IDS.deleted, IDS.delegate, IDS.fork]) expect(r.out).not.toContain(hidden);
   });
 
-  test("--archived shows archived threads with a mark", () => {
-    const r = withDb("list", "--archived");
+  test("--archived shows archived threads with a mark", async () => {
+    const r = await withDb("list", "--archived");
     expect(r.out).toContain(`${IDS.archived}`);
     expect(r.out).toContain("[archived]");
     expect(r.out).toContain("Alpha (3 threads)");
   });
 
-  test("--project selects one project, with any case", () => {
-    const r = withDb("list", "--project", "gAMMa");
+  test("--project selects one project, with any case", async () => {
+    const r = await withDb("list", "--project", "gAMMa");
     expect(r.out).toContain("Gamma (3 threads)");
     expect(r.out).not.toContain("Alpha");
-    expect(withDb("list", "--project", "nothing").out).toBe("No threads found.\n");
+    expect((await withDb("list", "--project", "nothing")).out).toBe("No threads found.\n");
   });
 
-  test("--json gives the fields for a picker", () => {
-    const r = withDb("list", "--json");
+  test("--json gives the fields for a picker", async () => {
+    const r = await withDb("list", "--json");
     const rows = JSON.parse(r.out) as any[];
     expect(rows).toHaveLength(6);
     const claude = rows.find((x) => x.id === IDS.claude);
@@ -71,12 +71,12 @@ describe("list", () => {
     expect(bravo).toMatchObject({ importable: false, notImportableReason: "the repository has no git remote" });
   });
 
-  test("an unknown schema version gives an error and no list", () => {
+  test("an unknown schema version gives an error and no list", async () => {
     const root = makeTempDir();
     try {
       const f = new FixtureBuilder(root.dir, 200);
       f.close();
-      const r = cli("list", "--db", f.dataDir);
+      const r = await cli("list", "--db", f.dataDir);
       expect(r.code).toBe(1);
       expect(r.out).toBe("");
       expect(r.err).toContain("schema version 200");
@@ -85,17 +85,17 @@ describe("list", () => {
     }
   });
 
-  test("a missing database gives an error", () => {
-    const r = cli("list", "--db", join(temp.dir, "missing"));
+  test("a missing database gives an error", async () => {
+    const r = await cli("list", "--db", join(temp.dir, "missing"));
     expect(r.code).toBe(1);
     expect(r.err).toContain("does not exist");
   });
 });
 
 describe("bundle", () => {
-  test("writes a valid bundle, the warnings and the notice about secrets", () => {
+  test("writes a valid bundle, the warnings and the notice about secrets", async () => {
     const out = join(temp.dir, "one.tar");
-    const r = withDb("bundle", IDS.claude, IDS.codex, "--out", out);
+    const r = await withDb("bundle", IDS.claude, IDS.codex, "--out", out, "--no-children");
     expect(r.code).toBe(0);
     expect(r.out).toContain(`Wrote ${out}: 2 thread(s)`);
     expect(r.out).toContain("Warning: Thread \"Fix the widget\"");
@@ -103,9 +103,9 @@ describe("bundle", () => {
     expect(validateBundle(readFileSync(out)).errors).toEqual([]);
   });
 
-  test("a refused request writes no file and lists the faults", () => {
+  test("a refused request writes no file and lists the faults", async () => {
     const out = join(temp.dir, "refused.tar");
-    const r = withDb("bundle", IDS.noRemote, IDS.delegate, "--out", out);
+    const r = await withDb("bundle", IDS.noRemote, IDS.delegate, "--out", out);
     expect(r.code).toBe(1);
     expect(r.err).toContain("The tool wrote no bundle:");
     expect(r.err).toContain("no git remote");
@@ -114,57 +114,57 @@ describe("bundle", () => {
     expect(readdirSync(temp.dir).filter((f) => f.includes("partial"))).toEqual([]);
   });
 
-  test("an existing output file needs --force, and the old file stays without it", () => {
+  test("an existing output file needs --force, and the old file stays without it", async () => {
     const out = join(temp.dir, "exists.tar");
     writeFileSync(out, "old");
-    const r = withDb("bundle", IDS.opencode, "--out", out);
+    const r = await withDb("bundle", IDS.opencode, "--out", out);
     expect(r.code).toBe(1);
     expect(r.err).toContain("Use --force");
     expect(readFileSync(out, "utf8")).toBe("old");
-    expect(withDb("bundle", IDS.opencode, "--out", out, "--force").code).toBe(0);
+    expect((await withDb("bundle", IDS.opencode, "--out", out, "--force")).code).toBe(0);
     expect(validateBundle(readFileSync(out)).errors).toEqual([]);
     expect(readdirSync(temp.dir).filter((f) => f.includes("partial"))).toEqual([]);
   });
 
-  test("--force replaces the old file only after the new file is complete", () => {
+  test("--force replaces the old file only after the new file is complete", async () => {
     const out = join(temp.dir, "keep.tar");
     writeFileSync(out, "old");
     // A refused request must keep the old file, even with --force.
-    expect(withDb("bundle", IDS.noRemote, "--out", out, "--force").code).toBe(1);
+    expect((await withDb("bundle", IDS.noRemote, "--out", out, "--force")).code).toBe(1);
     expect(readFileSync(out, "utf8")).toBe("old");
   });
 
-  test("--out is required, and --context-window is checked", () => {
-    expect(withDb("bundle", IDS.claude).code).toBe(2);
-    const r = withDb("bundle", IDS.claude, "--out", join(temp.dir, "z.tar"), "--context-window", "abc");
+  test("--out is required, and --context-window is checked", async () => {
+    expect((await withDb("bundle", IDS.claude)).code).toBe(2);
+    const r = await withDb("bundle", IDS.claude, "--out", join(temp.dir, "z.tar"), "--context-window", "abc");
     expect(r.code).toBe(2);
     expect(r.err).toContain("--context-window");
   });
 
-  test("--context-window changes the digest", () => {
+  test("--context-window changes the digest", async () => {
     const out = join(temp.dir, "long.tar");
-    const r = withDb("bundle", IDS.long, "--out", out, "--context-window", "8000");
+    const r = await withDb("bundle", IDS.long, "--out", out, "--context-window", "8000");
     expect(r.code).toBe(0);
     expect(r.out).toContain("is long");
   });
 
-  test("--attachments names another folder", () => {
+  test("--attachments names another folder", async () => {
     const out = join(temp.dir, "att.tar");
-    const r = withDb("bundle", IDS.claude, "--out", out, "--attachments", join(temp.dir, "no-such-folder"));
+    const r = await withDb("bundle", IDS.claude, "--out", out, "--attachments", join(temp.dir, "no-such-folder"));
     expect(r.code).toBe(0);
     expect(r.out).toContain("attachment file(s) were not available");
   });
 });
 
 describe("other commands", () => {
-  test("help, version, unknown command and unknown option", () => {
-    expect(cli("--help").out).toContain("Usage:");
-    expect(cli("--version").out).toMatch(/^\d+\.\d+\.\d+\n$/);
-    expect(cli().code).toBe(2);
-    const unknown = cli("nothing");
+  test("help, version, unknown command and unknown option", async () => {
+    expect((await cli("--help")).out).toContain("Usage:");
+    expect((await cli("--version")).out).toMatch(/^\d+\.\d+\.\d+\n$/);
+    expect((await cli()).code).toBe(2);
+    const unknown = await cli("nothing");
     expect(unknown.code).toBe(2);
     expect(unknown.err).toContain("Unknown command: nothing");
-    const option = cli("list", "--nope");
+    const option = await cli("list", "--nope");
     expect(option.code).toBe(2);
     expect(option.err).toContain("Error:");
   });

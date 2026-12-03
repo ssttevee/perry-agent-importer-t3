@@ -23,7 +23,7 @@ export interface Written {
 export function bundleFrom(dbPath: string, outDir: string, ids: string[], options: Partial<BuildOptions> = {}): Written & { report: ReturnType<typeof validateBundle> } {
   const snapshot = takeSnapshot(dbPath);
   try {
-    const built = buildBundle(snapshot, ids, { appVersion: "0.0.0-test", ...options });
+    const built = buildBundle(snapshot, ids, { appVersion: "0.0.0-test", children: false, ...options });
     const out = join(outDir, `bundle-${Math.random().toString(36).slice(2)}.tar`);
     writeBundleFile(out, built.files, false);
     const bytes = readFileSync(out);
