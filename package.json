@@ -1,0 +1,20 @@
+{
+  "name": "perry-agent-importer-t3",
+  "version": "0.1.0",
+  "description": "Convert T3 Code threads into Perry session import bundles.",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "bin": { "perry-agent-importer-t3": "src/main.ts" },
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build --compile src/main.ts --outfile dist/perry-agent-importer-t3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.12",
+    "ajv": "8.17.1",
+    "typescript": "5.9.3"
+  }
+}
