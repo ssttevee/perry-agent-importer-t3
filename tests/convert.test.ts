@@ -299,6 +299,33 @@ describe("limits", () => {
   });
 });
 
+describe("attachment names", () => {
+  test("a very long name with non-ASCII characters gives a name that fits in the tar header", () => {
+    const root = makeTempDir();
+    try {
+      const f = new FixtureBuilder(root.dir);
+      f.addProject({ id: "p", title: "P", remote: "https://example.test/o/p.git" });
+      f.addThread({ id: "t".repeat(90), projectId: "p", title: "Long" });
+      f.addAttachment("a1", "one", ".txt");
+      f.addItem("t".repeat(90), {
+        type: "user_message",
+        payload: {
+          text: "file",
+          attachments: [{ type: "file", id: "a1", name: `${"é".repeat(300)}.${"x".repeat(40)}`, mimeType: "text/plain", sizeBytes: 3 }],
+        },
+      });
+      f.close();
+      const b = bundleFrom(f.dbPath, root.dir, ["t".repeat(90)]);
+      expect(b.report.errors).toEqual([]);
+      const name = [...b.files.keys()].find((p) => p.startsWith("attachments/"))!.split("/")[2]!;
+      expect(name.length).toBeLessThanOrEqual(100);
+      expect(name).toMatch(/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/);
+    } finally {
+      root.cleanup();
+    }
+  });
+});
+
 describe("helpers", () => {
   test("capText cuts at a character border and counts the removed bytes", () => {
     const capped = capText("é".repeat(10), 5);

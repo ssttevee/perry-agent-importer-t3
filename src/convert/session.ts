@@ -330,7 +330,8 @@ class Converter {
     const safe = label.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._-]+/, "");
     const dot = safe.lastIndexOf(".");
     const ext = dot > 0 ? safe.slice(dot).slice(0, 16) : "";
-    const base = (dot > 0 ? safe.slice(0, dot) : safe).slice(0, 80) || "file";
+    // The name must fit in the 100 byte name field of a tar header, with the number and the extension.
+    const base = (dot > 0 ? safe.slice(0, dot) : safe).slice(0, 70) || "file";
     return `${this.attachments.length + 1}_${base}${ext}`;
   }
 

@@ -6,7 +6,7 @@ import { AttachmentStore } from "../reader/attachments.ts";
 import { lookupGit } from "../reader/git.ts";
 import { checkSchema } from "../reader/schema.ts";
 import { type Snapshot } from "../reader/snapshot.ts";
-import { readItems, readProjects, readRuns, readThreads } from "../reader/t3.ts";
+import { readItems, readProjects, readRuns, readThreads, type T3Thread } from "../reader/t3.ts";
 import type { TarFile } from "./tar.ts";
 
 export const FORMAT = "perry-import-v1";
@@ -51,17 +51,15 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
   const problems: string[] = [];
   const unique = [...new Set(threadIds)];
   if (unique.length === 0) problems.push("Give at least one thread id.");
+  const selected: T3Thread[] = [];
   for (const id of unique) {
     const t = allThreads.get(id);
     if (!t) problems.push(`The thread ${id} is not in the T3 database.`);
     else if (t.deleted) problems.push(`The thread ${id} is deleted in T3.`);
     else if (!t.isRoot) problems.push(`The thread ${id} is a delegate, a fork or a side chat. This version imports root threads only.`);
+    else selected.push(t);
   }
-  if (problems.length > 0) throw new BundleError(problems);
-
-  const selected = unique
-    .map((id) => allThreads.get(id)!)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  selected.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 
   // Each project must have a git remote. Perry finds the project by this remote.
   const git = new Map<string, ReturnType<typeof lookupGit>>();
