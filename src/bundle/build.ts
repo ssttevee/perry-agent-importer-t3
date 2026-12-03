@@ -8,14 +8,17 @@ import { lookupGit } from "../reader/git.ts";
 import { checkSchema } from "../reader/schema.ts";
 import { type Snapshot } from "../reader/snapshot.ts";
 import { readItems, readProjects, readRuns, readThreads, type T3Item, type T3Run, type T3Thread } from "../reader/t3.ts";
-import type { TarFile } from "./tar.ts";
+import { tarSize, type TarFile } from "./tar.ts";
 import { flattenedTitle, planTree, type PlannedThread } from "./tree.ts";
 
 export const FORMAT = "perry-import-v1";
 export const APP_NAME = "perry-agent-importer-t3";
 
+/** The default size limit of the tar file. A server can use a larger limit (a setting of the server). */
+export const DEFAULT_MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
+
 export const BUNDLE_LIMITS = {
-  tarBytes: 256 * 1024 * 1024,
+  tarBytes: DEFAULT_MAX_BUNDLE_BYTES,
   files: 10_000,
   threads: 5_000,
   projects: 1_000,
@@ -45,6 +48,10 @@ export interface BuildOptions extends ConvertOptions {
   appVersion: string;
   /** Add the child threads (delegates, side chats, forks) of each root. The default is `true`. */
   children?: boolean;
+  /** The largest tar file and the largest session file, in bytes. The default is 256 MiB. */
+  maxBundleBytes?: number;
+  /** A bundle over this size gets a warning. The default is 256 MiB. Tests set a small value. */
+  warnAboveBytes?: number;
 }
 
 export interface BuiltBundle {
@@ -53,6 +60,8 @@ export interface BuiltBundle {
   warnings: string[];
   threads: { id: string; title: string; entries: number; kind: string }[];
   totalBytes: number;
+  /** The size of the tar file in bytes, with the headers and the padding. */
+  tarBytes: number;
 }
 
 /** Make the files of a bundle for some root threads of T3. */
@@ -122,6 +131,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
   const threads: Record<string, unknown>[] = [];
   const sessionFiles: TarFile[] = [];
   const attachmentFiles: TarFile[] = [];
+  const attachmentSizes: number[] = [];
   const summary: BuiltBundle["threads"] = [];
   let totalBytes = 0;
 
@@ -253,6 +263,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     sessionFiles.push({ path: `sessions/${key}.jsonl`, data });
     for (const a of result.attachments) {
       totalBytes += a.size;
+      attachmentSizes.push(a.size);
       attachmentFiles.push({ path: `attachments/${key}/${a.name}`, data: () => readFileSync(a.sourcePath) });
     }
     summary.push({ id: t.id, title: t.title, entries: result.entryCount, kind: item.kind });
@@ -268,8 +279,13 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
   if (fileCount > BUNDLE_LIMITS.files) {
     throw new BundleError([`The bundle would have ${fileCount} files. The limit is ${BUNDLE_LIMITS.files}. Select fewer threads.`]);
   }
-  if (totalBytes > BUNDLE_LIMITS.tarBytes - 1024 * 1024) {
-    throw new BundleError([`The bundle would be about ${totalBytes} bytes. The limit is ${BUNDLE_LIMITS.tarBytes}. Select fewer threads.`]);
+  const maxBytes = options.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES;
+  const hint = "Use --max-bundle-size to change the limit, or select fewer threads. Check the import size setting of the server.";
+  for (const f of sessionFiles) {
+    const size = (f.data as Uint8Array).length;
+    if (size > maxBytes) {
+      throw new BundleError([`The session file ${f.path} would be ${size} bytes. The limit is ${maxBytes} bytes. ${hint}`]);
+    }
   }
 
   const manifest = {
@@ -294,7 +310,18 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     ]);
   }
   const files: TarFile[] = [{ path: "manifest.json", data: manifestData }, ...sessionFiles, ...attachmentFiles];
-  return { manifest, files, warnings, threads: summary, totalBytes };
+  const tarBytes = tarSize([
+    manifestData.length,
+    ...sessionFiles.map((f) => (f.data as Uint8Array).length),
+    ...attachmentSizes,
+  ]);
+  if (tarBytes > maxBytes) {
+    throw new BundleError([`The bundle would be ${tarBytes} bytes. The limit is ${maxBytes} bytes. ${hint}`]);
+  }
+  if (tarBytes > (options.warnAboveBytes ?? DEFAULT_MAX_BUNDLE_BYTES)) {
+    warnings.push(`The bundle is ${tarBytes} bytes. It works only with a server whose import size limit is at least ${tarBytes} bytes.`);
+  }
+  return { manifest, files, warnings, threads: summary, totalBytes, tarBytes };
 }
 
 
