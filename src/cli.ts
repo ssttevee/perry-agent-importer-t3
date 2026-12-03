@@ -8,6 +8,7 @@ import { pickThreads, type PickGroup } from "./picker.ts";
 import {
   UploadError, describeFailure, importUrl, isLoopback, readToken, summarizeBundle, uploadBundle,
 } from "./upload.ts";
+import { DEFAULT_LOGIN_TIMEOUT_SECONDS, login, systemBrowser, type OpenBrowser } from "./login.ts";
 import { lookupGit } from "./reader/git.ts";
 import { checkSchema } from "./reader/schema.ts";
 import { ReaderError, resolveDatabasePath, takeSnapshot } from "./reader/snapshot.ts";
@@ -24,6 +25,10 @@ export interface Io {
   interactive?: boolean;
   /** The environment variables. The default is `process.env`. */
   env?: Record<string, string | undefined>;
+  /** Open a URL in the browser (login). The default opens the system browser. */
+  openBrowser?: OpenBrowser;
+  /** The HTTP client (login). The default is the global `fetch`. */
+  fetch?: typeof fetch;
 }
 
 const USAGE = `Usage: perry-agent-importer-t3 <command> [options]
@@ -37,6 +42,9 @@ Commands:
       picker opens. It groups the threads by project and hides archived threads.
   pick --out <file.tar> [--project <name>] [--archived] [--no-children] [--mask]
       Always open the picker. The same as "bundle" with no thread id.
+  login --server <url> --token-file <file> [--timeout <seconds>] [--no-browser]
+      Sign in to a Perry server in the browser and write a token to a new file (mode 0600).
+      The tool never prints the token. Default timeout: ${DEFAULT_LOGIN_TIMEOUT_SECONDS} seconds.
   upload <file.tar> --server <url> --workspace <id> [--token-file <file>] [--token-env <name>] [--yes]
       Send a bundle to a Perry server. The token comes from a file or from an environment
       variable (default PERRY_TOKEN). It never comes from an argument. The tool warns that the
@@ -331,6 +339,43 @@ async function upload(args: string[], io: Io): Promise<number> {
   return 0;
 }
 
+async function loginCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    options: {
+      server: { type: "string" },
+      "token-file": { type: "string" },
+      timeout: { type: "string" },
+      "no-browser": { type: "boolean", default: false },
+    },
+    allowPositionals: true,
+  });
+  const env = io.env ?? process.env;
+  const server = values.server ?? env.PERRY_SERVER;
+  const tokenFile = values["token-file"];
+  if (positionals.length > 0 || !server || !tokenFile) {
+    io.err("Give --server <url> (or set PERRY_SERVER) and --token-file <file>.\n");
+    return 2;
+  }
+  let seconds = DEFAULT_LOGIN_TIMEOUT_SECONDS;
+  if (values.timeout !== undefined) {
+    seconds = Number(values.timeout);
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      io.err("--timeout must be a number of seconds, more than 0.\n");
+      return 2;
+    }
+  }
+  await login({
+    server,
+    tokenFile,
+    timeoutMs: seconds * 1000,
+    openBrowser: values["no-browser"] ? undefined : (io.openBrowser ?? systemBrowser),
+    fetch: io.fetch ?? fetch,
+    print: (t) => io.out(t),
+  });
+  return 0;
+}
+
 /** Run a command. Return the exit code. */
 export async function run(argv: string[], io: Io): Promise<number> {
   const [command, ...rest] = argv;
@@ -342,6 +387,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
         return await bundle(rest, io, false);
       case "pick":
         return await bundle(rest, io, true);
+      case "login":
+        return await loginCommand(rest, io);
       case "upload":
         return await upload(rest, io);
       case "--version":
