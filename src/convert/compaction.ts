@@ -112,9 +112,13 @@ export function planCompaction(entries: Entry[], options: CompactionOptions): Co
   const total = sizes.reduce((a, b) => a + b, 0);
   if (total <= options.contextWindow * options.threshold) return null;
 
+  // A safe start of the kept history is a user message or an assistant message. An assistant
+  // message comes after the results of the calls before it, so no call is apart from its result.
+  // This also lets a long single turn (one user message and many tool calls) get a digest.
   const boundaries: number[] = [];
   entries.forEach((e, i) => {
-    if (userText(e) !== null) boundaries.push(i);
+    const role = e.type === "message" ? e.message?.role : null;
+    if (role === "user" || role === "assistant") boundaries.push(i);
   });
   if (boundaries.length < 2) return null; // Nothing is before the kept history.
 

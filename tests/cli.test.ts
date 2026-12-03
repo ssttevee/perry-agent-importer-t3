@@ -126,6 +126,14 @@ describe("bundle", () => {
     expect(readdirSync(temp.dir).filter((f) => f.includes("partial"))).toEqual([]);
   });
 
+  test("--force replaces the old file only after the new file is complete", () => {
+    const out = join(temp.dir, "keep.tar");
+    writeFileSync(out, "old");
+    // A refused request must keep the old file, even with --force.
+    expect(withDb("bundle", IDS.noRemote, "--out", out, "--force").code).toBe(1);
+    expect(readFileSync(out, "utf8")).toBe("old");
+  });
+
   test("--out is required, and --context-window is checked", () => {
     expect(withDb("bundle", IDS.claude).code).toBe(2);
     const r = withDb("bundle", IDS.claude, "--out", join(temp.dir, "z.tar"), "--context-window", "abc");

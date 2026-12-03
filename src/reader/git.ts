@@ -18,9 +18,14 @@ function git(cwd: string, args: string[]): { code: number; out: string } {
   }
 }
 
-/** Remove a password from an http(s) remote URL, so the bundle never holds a credential. */
+/**
+ * Remove credentials from a remote URL, so the bundle never holds a password or a token.
+ * An http(s) URL loses all user information. Other URLs (ssh, git) lose the password and keep the user name.
+ */
 export function stripCredentials(remote: string): string {
-  return remote.replace(/^(https?:\/\/)[^/@]*@/i, "$1");
+  const web = remote.replace(/^(https?:\/\/)[^/@]*@/i, "$1");
+  if (web !== remote) return web;
+  return remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@:]*):[^/@]*@/i, "$1$2@");
 }
 
 /** Find the git remote and the default branch of the repository in a T3 project folder. */

@@ -71,6 +71,8 @@ interface ImageData {
 interface ToolOutput {
   text: string;
   images: ImageData[];
+  /** The output itself says that the tool failed (an `isError` flag, as in MCP results). */
+  isError?: boolean;
 }
 
 function normalizeMime(mime: unknown): string | null {
@@ -112,6 +114,7 @@ export function extractOutput(output: unknown): ToolOutput {
     else if (Array.isArray(value)) addBlocks(value);
     else if (typeof value === "object") {
       const o = value as any;
+      if (o.isError === true || o.is_error === true) result.isError = true;
       if (o.content !== undefined && o.content !== null) visit(o.content);
       else if (typeof o.file?.content === "string") texts.push(o.file.content);
       else if (typeof o.text === "string") texts.push(o.text);
@@ -313,8 +316,16 @@ class Converter {
       const label = clip(stripControl(String(rec.label ?? rec.name ?? "")), 200);
       if (typeof rec.attachmentId === "string") {
         place({ id: rec.attachmentId, name: rec.name ?? rec.label, mimeType: rec.mimeType, type: "file" });
-      } else if (label !== "") {
-        parts.push(`[context: ${String(rec.kind ?? "note")} ${label}]`);
+      } else {
+        // Keep the text of the record (for example a review comment), not only its label.
+        const body = ["text", "content", "body", "comment", "summary", "message"]
+          .map((k) => rec[k])
+          .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+          .map((v) => this.text(v))
+          .join("\n");
+        if (label !== "" || body !== "") {
+          parts.push(`[context: ${String(rec.kind ?? "note")}${label !== "" ? ` ${label}` : ""}]${body !== "" ? `\n${body}` : ""}`);
+        }
       }
     }
     const time = this.time(item);
@@ -364,9 +375,9 @@ class Converter {
       const args: Record<string, unknown> = { path: typeof path === "string" ? path : "" };
       if (typeof input.offset === "number") args.offset = input.offset;
       if (typeof input.limit === "number") args.limit = input.limit;
-      this.tool(item, "read", args, out, this.failed(item));
+      this.tool(item, "read", args, out, this.failed(item) || out.isError === true);
     } else {
-      this.tool(item, toolName, input, out, this.failed(item));
+      this.tool(item, toolName, input, out, this.failed(item) || out.isError === true);
     }
   }
 

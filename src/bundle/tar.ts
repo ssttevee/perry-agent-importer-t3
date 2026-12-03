@@ -59,18 +59,28 @@ export function ustarHeader(path: string, size: number): Uint8Array {
   return header;
 }
 
+/** Write all bytes. `writeSync` can write fewer bytes than we give, so loop until all are written. */
+function writeAll(fd: number, data: Uint8Array): void {
+  let offset = 0;
+  while (offset < data.length) {
+    const written = writeSync(fd, data, offset, data.length - offset);
+    if (written <= 0) throw new Error("The write to the tar file made no progress.");
+    offset += written;
+  }
+}
+
 /** Write a tar file with the files in the given order. The function writes to `outPath` directly. */
 export function writeTarFile(outPath: string, files: Iterable<TarFile>): void {
   const fd = openSync(outPath, "w");
   try {
     for (const file of files) {
       const data = typeof file.data === "function" ? file.data() : file.data;
-      writeSync(fd, ustarHeader(file.path, data.length));
-      writeSync(fd, data);
+      writeAll(fd, ustarHeader(file.path, data.length));
+      writeAll(fd, data);
       const padding = (BLOCK - (data.length % BLOCK)) % BLOCK;
-      if (padding > 0) writeSync(fd, new Uint8Array(padding));
+      if (padding > 0) writeAll(fd, new Uint8Array(padding));
     }
-    writeSync(fd, new Uint8Array(BLOCK * 2));
+    writeAll(fd, new Uint8Array(BLOCK * 2));
   } finally {
     closeSync(fd);
   }

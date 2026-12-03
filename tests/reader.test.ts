@@ -166,6 +166,8 @@ describe("git", () => {
     expect(stripCredentials("https://u:p@host/x.git")).toBe("https://host/x.git");
     expect(stripCredentials("https://token@host/x.git")).toBe("https://host/x.git");
     expect(stripCredentials("ssh://git@host/x.git")).toBe("ssh://git@host/x.git");
+    expect(stripCredentials("ssh://git:hunter2@host/x.git")).toBe("ssh://git@host/x.git");
+    expect(stripCredentials("git://user:pw@host/x.git")).toBe("git://user@host/x.git");
     expect(stripCredentials("git@host:x.git")).toBe("git@host:x.git");
   });
 });

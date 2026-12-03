@@ -9,7 +9,7 @@ export function writeBundleFile(outPath: string, files: TarFile[], overwrite: bo
   const temp = `${outPath}.partial-${process.pid}`;
   try {
     writeTarFile(temp, files);
-    if (overwrite) rmSync(outPath, { force: true });
+    // rename replaces an existing file in one step on Linux, macOS and Windows. The old file stays until then.
     renameSync(temp, outPath);
   } catch (error) {
     rmSync(temp, { force: true });

@@ -164,7 +164,7 @@ describe("long threads", () => {
     const keptIndex = entries.findIndex((e) => e.id === last.firstKeptEntryId);
     expect(keptIndex).toBeGreaterThan(2);
     expect(keptIndex).toBeLessThan(entries.length - 1);
-    expect(entries[keptIndex].message.role).toBe("user"); // a call is never apart from its result
+    expect(["user", "assistant"]).toContain(entries[keptIndex].message.role); // never a tool result
     expect(last.tokensBefore).toBeGreaterThan(8000 * 0.6);
     expect(last.summary).toContain("First user message:");
     expect(last.summary).toContain("Question 1:");
@@ -359,3 +359,79 @@ describe("helpers", () => {
   });
 });
 
+
+describe("review fixes", () => {
+  const small = (build: (f: FixtureBuilder) => void, id: string, options = {}) => {
+    const root = makeTempDir();
+    try {
+      const f = new FixtureBuilder(root.dir);
+      f.addProject({ id: "p", title: "P", remote: "https://example.test/o/p.git" });
+      f.addThread({ id, projectId: "p", title: "T" });
+      build(f);
+      f.close();
+      return bundleFrom(f.dbPath, root.dir, [id], options);
+    } finally {
+      root.cleanup();
+    }
+  };
+
+  test("a completed tool call whose output has an error flag gives an error result", () => {
+    const b = small((f) => {
+      f.addItem("e1", { type: "dynamic_tool", payload: { toolName: "mcp__x__y", input: {}, output: { isError: true, content: "It failed." } } });
+      f.addItem("e1", { type: "dynamic_tool", payload: { toolName: "Read", input: { file_path: "a" }, output: { is_error: true, content: "No file." } } });
+      f.addItem("e1", { type: "dynamic_tool", payload: { toolName: "mcp__x__y", input: {}, output: { content: "fine" } } });
+    }, "e1");
+    expect(b.report.errors).toEqual([]);
+    const results = messages(b.sessions.get("e1")!).filter((m) => m.role === "toolResult");
+    expect(results.map((m) => m.isError)).toEqual([true, true, false]);
+  });
+
+  test("a context record keeps its text", () => {
+    const b = small((f) => {
+      f.addItem("c1", {
+        type: "user_message",
+        payload: { text: "See this.", context: { records: [{ kind: "review_comment", label: "src/a.ts:3", comment: "Rename this variable." }, { kind: "terminal", text: "exit code 2" }] } },
+      });
+    }, "c1");
+    const user = messages(b.sessions.get("c1")!).find((m) => m.role === "user")!;
+    expect(user.content).toContain("[context: review_comment src/a.ts:3]\nRename this variable.");
+    expect(user.content).toContain("[context: terminal]\nexit code 2");
+  });
+
+  test("a long single turn gets a digest that starts at an assistant message, not at a result", () => {
+    const b = small((f) => {
+      f.addRun("s1", { id: "r" });
+      f.addItem("s1", { type: "user_message", runId: "r", payload: { text: "Do all of it." } });
+      for (let i = 0; i < 60; i++) {
+        f.addItem("s1", { type: "assistant_message", runId: "r", payload: { text: `Step ${i}` } });
+        f.addItem("s1", { type: "command_execution", runId: "r", payload: { input: `cmd ${i}`, output: "o".repeat(3000), exitCode: 0 } });
+      }
+    }, "s1", { contextWindow: 4000 });
+    expect(b.report.errors).toEqual([]);
+    const entries = b.sessions.get("s1")!;
+    const last = entries[entries.length - 1];
+    expect(last.type).toBe("compaction");
+    const kept = entries.find((e) => e.id === last.firstKeptEntryId)!;
+    expect(kept.message.role).toBe("assistant");
+    const index = entries.indexOf(kept);
+    // The entry before the kept one is a tool result, so no call is apart from its result.
+    expect(entries[index - 1].message.role).toBe("toolResult");
+  });
+
+  test("too many threads for the manifest limit are refused with the limit named", () => {
+    const root = makeTempDir();
+    try {
+      const f = new FixtureBuilder(root.dir);
+      f.addProject({ id: "p", title: "P", remote: "https://example.test/o/p.git" });
+      const ids: string[] = [];
+      for (let i = 0; i < 900; i++) {
+        ids.push(`m${i}`);
+        f.addThread({ id: `m${i}`, projectId: "p", title: "x".repeat(1024) });
+      }
+      f.close();
+      expect(() => bundleFrom(f.dbPath, root.dir, ids)).toThrow(/manifest would be \d+ bytes\. The limit is 1048576/);
+    } finally {
+      root.cleanup();
+    }
+  });
+});

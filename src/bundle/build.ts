@@ -17,7 +17,17 @@ export const BUNDLE_LIMITS = {
   files: 10_000,
   threads: 5_000,
   projects: 1_000,
+  warnings: 10_000,
+  manifestBytes: 1024 * 1024,
+  text: 4096,
 };
+
+/** A free text field of the manifest: no control character, at most 4,096 characters, or `null`. */
+function textOrNull(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const clean = clip(stripControl(value), BUNDLE_LIMITS.text);
+  return clean === "" ? null : clean;
+}
 
 /** The request has faults that the user can fix. The message lists all of them. */
 export class BundleError extends Error {
@@ -89,9 +99,9 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     projects.push({
       key,
       name: clip(stripControl(project.title), 4096) || "Project",
-      git_remote: info.remote,
-      default_branch: info.defaultBranch,
-      source_id: project.id,
+      git_remote: textOrNull(info.remote),
+      default_branch: textOrNull(info.defaultBranch),
+      source_id: textOrNull(project.id),
     });
   }
 
@@ -128,10 +138,10 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
       parent_tool_call_id: null,
       fork_entry_id: null,
       file: `sessions/${key}.jsonl`,
-      model_hint: t.model,
+      model_hint: textOrNull(t.model),
       archived: t.archived,
-      branch: t.branch,
-      source_id: t.id,
+      branch: textOrNull(t.branch),
+      source_id: textOrNull(t.id),
     });
     const data = new TextEncoder().encode(result.jsonl);
     totalBytes += data.length;
@@ -142,6 +152,12 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     }
     summary.push({ id: t.id, title: t.title, entries: result.entryCount });
   }
+
+  const limitProblems: string[] = [];
+  if (projects.length > BUNDLE_LIMITS.projects) limitProblems.push(`The bundle would have ${projects.length} projects. The limit is ${BUNDLE_LIMITS.projects}.`);
+  if (threads.length > BUNDLE_LIMITS.threads) limitProblems.push(`The bundle would have ${threads.length} threads. The limit is ${BUNDLE_LIMITS.threads}.`);
+  if (warnings.length > BUNDLE_LIMITS.warnings) limitProblems.push(`The bundle would have ${warnings.length} warnings. The limit is ${BUNDLE_LIMITS.warnings}.`);
+  if (limitProblems.length > 0) throw new BundleError([...limitProblems, "Select fewer threads."]);
 
   const fileCount = 1 + sessionFiles.length + attachmentFiles.length;
   if (fileCount > BUNDLE_LIMITS.files) {
@@ -165,7 +181,13 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     warnings: warnings.map((w) => clip(w, 4096)),
     counts: { projects: projects.length, threads: threads.length, attachments: attachmentFiles.length },
   };
-  const manifestData = new TextEncoder().encode(JSON.stringify(manifest, null, 2) + "\n");
+  // Compact JSON keeps the manifest small. The limit of Perry is 1 MiB.
+  const manifestData = new TextEncoder().encode(JSON.stringify(manifest) + "\n");
+  if (manifestData.length > BUNDLE_LIMITS.manifestBytes) {
+    throw new BundleError([
+      `The manifest would be ${manifestData.length} bytes. The limit is ${BUNDLE_LIMITS.manifestBytes}. Select fewer threads.`,
+    ]);
+  }
   const files: TarFile[] = [{ path: "manifest.json", data: manifestData }, ...sessionFiles, ...attachmentFiles];
   return { manifest, files, warnings, threads: summary, totalBytes };
 }
