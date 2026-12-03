@@ -50,8 +50,22 @@ export function newMaskStats(): MaskStats {
   return { counts: new Map() };
 }
 
-/** Mask one text. */
+/** A reference to an attachment. The mask must not change it: a child can copy the line. */
+const ATTACHMENT_REF = /<perry-import:\/\/attachments\/[^<>\s]+>/g;
+
+/** Mask one text. References to attachments stay as they are. */
 export function maskText(text: string, stats?: MaskStats): string {
+  if (!text.includes("<perry-import://")) return maskPlain(text, stats);
+  let result = "";
+  let last = 0;
+  for (const match of text.matchAll(ATTACHMENT_REF)) {
+    result += maskPlain(text.slice(last, match.index), stats) + match[0];
+    last = match.index + match[0].length;
+  }
+  return result + maskPlain(text.slice(last), stats);
+}
+
+function maskPlain(text: string, stats?: MaskStats): string {
   let result = text;
   for (const rule of RULES) {
     result = result.replace(rule.pattern, (...args) => {
