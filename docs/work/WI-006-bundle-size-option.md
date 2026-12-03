@@ -1,6 +1,6 @@
 # WI-006: An option for the size limit of a bundle
 
-- Status: todo
+- Status: in-progress
 - Plan item: –
 - Depends on: WI-002, Perry WI-135
 - Branch: `ssttevee/bundle-size-option`
