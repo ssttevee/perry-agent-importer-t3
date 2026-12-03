@@ -1,9 +1,9 @@
 # WI-004: Five tests fail on Windows
 
-- Status: todo
+- Status: in-progress
 - Plan item: none (found in the first CI run)
 - Depends on: WI-001
-- Branch:
+- Branch: ssttevee/windows-tests
 
 ## Goal
 
