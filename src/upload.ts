@@ -114,7 +114,7 @@ export interface ImportAnswer {
 
 export type UploadResult =
   | { ok: true; answer: ImportAnswer }
-  | { ok: false; status: number | null; code: string | null; message: string };
+  | { ok: false; status: number | null; code: string | null; message: string; limitBytes?: number };
 
 /** Send the bundle. Return the answer, or the error in a form that the user can read. */
 export async function uploadBundle(opts: { file: string; url: URL; token: string }): Promise<UploadResult> {
@@ -152,7 +152,26 @@ export async function uploadBundle(opts: { file: string; url: URL; token: string
   }
   const code = typeof json?.code === "string" ? json.code : null;
   const message = typeof json?.message === "string" ? json.message : text.slice(0, 300).replace(/\s+/g, " ").trim();
-  return { ok: false, status: response.status, code, message };
+  const failure: Extract<UploadResult, { ok: false }> = { ok: false, status: response.status, code, message };
+  if (response.status === 413) {
+    const limit = limitFromAnswer(json, message);
+    if (limit !== null) failure.limitBytes = limit;
+  }
+  return failure;
+}
+
+/** The limit of the server in bytes, from a numeric field of the answer or from the message "larger than N bytes". */
+function limitFromAnswer(json: any, message: string): number | null {
+  for (const name of ["limit_bytes", "max_bytes", "limit"]) {
+    const v = json?.[name];
+    if (Number.isSafeInteger(v) && v > 0) return v;
+  }
+  const m = /larger than ([0-9]+) bytes/.exec(message);
+  if (m) {
+    const n = Number(m[1]);
+    if (Number.isSafeInteger(n) && n > 0) return n;
+  }
+  return null;
 }
 
 const HINTS: Record<string, string> = {
@@ -161,7 +180,8 @@ const HINTS: Record<string, string> = {
   ambiguous_project: "More than one project of the workspace has this git remote. Archive one of them. Then upload again.",
   already_imported:
     "A thread of this bundle is in the workspace already. The server imported nothing from this bundle. Make a new bundle without that thread.",
-  too_large: "The bundle is larger than the limit of the server. Select fewer threads and make more than one bundle.",
+  too_large:
+    "Select fewer threads and make more than one bundle, or ask an admin to change the import size setting of the server.",
   runner_outdated: "The workspace container is too old. Recreate the workspace container. Then upload again.",
   invalid_bundle: "The server did not accept the bundle. Make the bundle again with the current version of this tool.",
 };
@@ -175,6 +195,7 @@ export function describeFailure(result: Extract<UploadResult, { ok: false }>): s
       : `The server refused the upload (HTTP ${result.status}${result.code ? `, ${result.code}` : ""}).`;
   lines.push(head);
   if (result.message) lines.push(result.message);
+  if (result.limitBytes !== undefined) lines.push(`The server limit is ${result.limitBytes} bytes.`);
   const status = result.status;
   if (result.code && HINTS[result.code]) lines.push(HINTS[result.code]!);
   else if (status === 400) lines.push("The server did not accept the bundle.");

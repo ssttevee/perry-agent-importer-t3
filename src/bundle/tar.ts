@@ -59,6 +59,13 @@ export function ustarHeader(path: string, size: number): Uint8Array {
   return header;
 }
 
+/** The size of a tar file with regular files of these sizes: the headers, the padded bodies and the two end blocks. */
+export function tarSize(sizes: Iterable<number>): number {
+  let total = BLOCK * 2;
+  for (const size of sizes) total += BLOCK + Math.ceil(size / BLOCK) * BLOCK;
+  return total;
+}
+
 /** Write all bytes. `writeSync` can write fewer bytes than we give, so loop until all are written. */
 function writeAll(fd: number, data: Uint8Array): void {
   let offset = 0;

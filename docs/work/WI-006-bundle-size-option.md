@@ -1,6 +1,6 @@
 # WI-006: An option for the size limit of a bundle
 
-- Status: todo
+- Status: done
 - Plan item: –
 - Depends on: WI-002, Perry WI-135
 - Branch: `ssttevee/bundle-size-option`
@@ -24,4 +24,22 @@ The first live import (2026-12-03) had a thread with its children of 384 MB. The
 
 ## Log
 
+What I did:
+
+- Added `--max-bundle-size <size>` to `bundle` and `pick`. The size is whole bytes, or a whole number with `MiB` or `GiB` (any case). The default is 256 MiB. The tool refuses 0, signs, fractions, spaces, other units and values above `Number.MAX_SAFE_INTEGER` (exit code 2). The parser is `parseBundleSize` in `src/cli.ts`.
+- The tool now measures the real size of the tar file (`tarSize` in `src/bundle/tar.ts`: headers, padded bodies, two end blocks). It checks this size, and each session file, against the limit. I removed the old check with a reserve of 1 MiB.
+- The too-large message names the size, the limit, the option and "the import size setting of the server".
+- A bundle over 256 MiB gets a warning. The warning goes to the output of the command. It is not in the manifest.
+- `upload`: on 413 the tool shows "The server limit is N bytes." and a hint to select fewer threads or to ask an admin to change the setting. The limit comes from a numeric field (`limit_bytes`, `max_bytes` or `limit`), or from the message "larger than N bytes" that the Perry route sends today.
+- Tests use small injected limits (`maxBundleBytes`, `warnAboveBytes`). No test writes a large file. README: the option, the limits and the 413 row.
+- Codex (`gpt-6.1-terra`, high) made the plan and reviewed the diff.
+
+What I did not do:
+
+- The tool does not name the server setting. Perry WI-135 is not merged, and its name is not known. The vendored format document names only `api.max_import_bytes`, the internal field. The text says "the import size setting of the server". Change it when WI-135 is merged.
+- The tool does not read the limit of the server before the upload.
+
 ## Follow-ups
+
+- When Perry WI-135 is merged: put the name of the setting in the messages, in the README and in the hint of `upload`. Sync the vendored format (`scripts/sync-perry-format.sh`). Check the field that the 413 answer uses for the limit.
+- An attachment that grows between the check of the size and the write of the tar can make a bundle over the limit. T3 attachment files do not change, so this is rare. A check at write time can close it.
