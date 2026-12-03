@@ -1,9 +1,9 @@
 # WI-003: Docs, a login command and a live check
 
-- Status: todo
+- Status: in-progress
 - Plan item: I6
 - Depends on: WI-002
-- Branch:
+- Branch: ssttevee/login-docs
 
 ## Goal
 
