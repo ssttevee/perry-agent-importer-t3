@@ -18,6 +18,16 @@ export interface T3Thread {
   deleted: boolean;
   /** `true` for a thread that is not a delegate, a fork or a side chat. */
   isRoot: boolean;
+  /** The id of the parent thread in T3 (`lineage.parentThreadId`), or `null` for a root. */
+  parentId: string | null;
+  /** How the thread relates to its parent: a delegate (`subagent`), or a `fork` (also a side chat). */
+  relationship: "subagent" | "fork" | null;
+  /** `true` for a fork that T3 hides from its thread list (`lineage.sideChat`). */
+  sideChat: boolean;
+  /** For a fork: the run of the parent after which the fork starts (`forkedFrom.runId`). */
+  forkRunId: string | null;
+  /** For a fork: the thread that the fork run belongs to (`forkedFrom.threadId`). */
+  forkThreadId: string | null;
   branch: string | null;
   worktreePath: string | null;
   model: string | null;
@@ -69,6 +79,10 @@ export function readThreads(db: Database): T3Thread[] {
       `SELECT thread_id, project_id, title, default_provider, created_at, updated_at, archived_at, deleted_at,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END AS relationship,
               CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.forkedFrom') END AS forked_type,
+              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END AS parent_id,
+              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END AS side_chat,
+              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.runId') END AS fork_run_id,
+              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.threadId') END AS fork_thread_id,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.branch') END AS branch,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END AS worktree_path,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.modelSelection.model') END AS model
@@ -85,6 +99,11 @@ export function readThreads(db: Database): T3Thread[] {
     archived: r.archived_at !== null,
     deleted: r.deleted_at !== null,
     isRoot: r.relationship === null && (r.forked_type === null || r.forked_type === "null"),
+    parentId: typeof r.parent_id === "string" && r.parent_id !== "" ? r.parent_id : null,
+    relationship: r.relationship === "subagent" || r.relationship === "fork" ? r.relationship : null,
+    sideChat: r.side_chat === 1 || r.side_chat === true,
+    forkRunId: typeof r.fork_run_id === "string" && r.fork_run_id !== "" ? r.fork_run_id : null,
+    forkThreadId: typeof r.fork_thread_id === "string" && r.fork_thread_id !== "" ? r.fork_thread_id : null,
     branch: typeof r.branch === "string" && r.branch !== "" ? r.branch : null,
     worktreePath: typeof r.worktree_path === "string" && r.worktree_path !== "" ? r.worktree_path : null,
     model: typeof r.model === "string" && r.model !== "" ? r.model : null,

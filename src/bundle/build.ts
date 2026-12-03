@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { convertThread, type ConvertOptions } from "../convert/session.ts";
+import { convertThread, type ConvertOptions, type ConvertResult, type SyntheticDelegate } from "../convert/session.ts";
 import { clip, isoTime, makeKey, stripControl } from "../convert/util.ts";
 import { AttachmentStore } from "../reader/attachments.ts";
 import { lookupGit } from "../reader/git.ts";
 import { checkSchema } from "../reader/schema.ts";
 import { type Snapshot } from "../reader/snapshot.ts";
-import { readItems, readProjects, readRuns, readThreads, type T3Thread } from "../reader/t3.ts";
+import { readItems, readProjects, readRuns, readThreads, type T3Item, type T3Run, type T3Thread } from "../reader/t3.ts";
 import type { TarFile } from "./tar.ts";
+import { flattenedTitle, planTree, type PlannedThread } from "./tree.ts";
 
 export const FORMAT = "perry-import-v1";
 export const APP_NAME = "perry-agent-importer-t3";
@@ -41,13 +42,15 @@ export interface BuildOptions extends ConvertOptions {
   attachmentsDir?: string;
   exportedAt?: Date;
   appVersion: string;
+  /** Add the child threads (delegates, side chats, forks) of each root. The default is `true`. */
+  children?: boolean;
 }
 
 export interface BuiltBundle {
   manifest: Record<string, unknown>;
   files: TarFile[];
   warnings: string[];
-  threads: { id: string; title: string; entries: number }[];
+  threads: { id: string; title: string; entries: number; kind: string }[];
   totalBytes: number;
 }
 
@@ -66,10 +69,17 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     const t = allThreads.get(id);
     if (!t) problems.push(`The thread ${id} is not in the T3 database.`);
     else if (t.deleted) problems.push(`The thread ${id} is deleted in T3.`);
-    else if (!t.isRoot) problems.push(`The thread ${id} is a delegate, a fork or a side chat. This version imports root threads only.`);
+    else if (!t.isRoot) {
+      const root = rootOf(t, allThreads);
+      problems.push(
+        `The thread ${id} is a delegate, a fork or a side chat.` +
+          (root ? ` Select its root thread ${root.id}. The bundle then holds its children.` : " Its root thread is not in the T3 database."),
+      );
+    }
     else selected.push(t);
   }
   selected.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  const plan = planTree(selected, [...allThreads.values()], options.children !== false);
 
   // Each project must have a git remote. Perry finds the project by this remote.
   const git = new Map<string, ReturnType<typeof lookupGit>>();
@@ -107,36 +117,134 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
 
   const store = new AttachmentStore(options.attachmentsDir ?? join(snapshot.dataDir, "attachments"));
   const takenThreads = new Set<string>();
-  const warnings: string[] = [];
+  const warnings: string[] = [...plan.warnings];
   const threads: Record<string, unknown>[] = [];
   const sessionFiles: TarFile[] = [];
   const attachmentFiles: TarFile[] = [];
   const summary: BuiltBundle["threads"] = [];
   let totalBytes = 0;
 
-  for (const t of selected) {
-    const key = makeKey("t", t.id, takenThreads);
+  // Facts that the tool must know before it converts a parent: the children that get a link that
+  // the tool adds, and the last message that a fork copies.
+  const keys = new Map<string, string>();
+  for (const item of plan.threads) keys.set(item.thread.id, makeKey("t", item.thread.id, takenThreads));
+  const synthetic = new Map<string, SyntheticDelegate[]>();
+  const cutoffs = new Map<string, number>(); // parent id -> last item that a child copies
+  const forkCutoff = new Map<string, number | undefined>(); // child id -> item ordinal of its fork run
+  const parentData = new Map<string, { items: T3Item[]; runs: T3Run[] }>();
+  const dataOf = (id: string) => {
+    let d = parentData.get(id);
+    if (!d) parentData.set(id, (d = { items: readItems(db, id), runs: readRuns(db, id) }));
+    return d;
+  };
+  const addSynthetic = (item: PlannedThread) => {
+    const list = synthetic.get(item.parent!.thread.id) ?? [];
+    list.push({ childThreadId: item.thread.id, title: item.title, oldParentTitle: item.oldParentTitle ?? item.parent!.title });
+    synthetic.set(item.parent!.thread.id, list);
+  };
+  for (const item of plan.threads) {
+    if (item.parent === null) continue;
+    if (item.kind === "delegate") {
+      if (item.flattened) addSynthetic(item);
+    } else {
+      const parent = item.parent.thread;
+      const { items, runs } = dataOf(parent.id);
+      const cutoff = forkOrdinal(items, runs, item.thread.forkRunId);
+      forkCutoff.set(item.thread.id, cutoff);
+      // With no usable run, the fork copies the whole parent.
+      cutoffs.set(parent.id, Math.max(cutoffs.get(parent.id) ?? -1, cutoff ?? Number.MAX_SAFE_INTEGER));
+    }
+  }
+
+  const results = new Map<string, ConvertResult>();
+  const convert = (item: PlannedThread, extra: SyntheticDelegate[]): { result: ConvertResult; forkEntryId: string | null } => {
+    const t = item.thread;
+    const key = keys.get(t.id)!;
+    let prefixLines: string[] | undefined;
+    let forkEntryId: string | null = null;
+    let note: string | undefined;
+    if (item.kind === "fork" || item.kind === "side_chat") {
+      const parent = results.get(item.parent!.thread.id)!;
+      const cutoff = forkCutoff.get(t.id);
+      let index = -1;
+      for (let i = 0; i < parent.entryIds.length; i++) {
+        const o = parent.entryOrdinals[i];
+        if (o !== null && o !== undefined && (cutoff === undefined || o <= cutoff)) index = i;
+      }
+      if (cutoff === undefined) {
+        warnings.push(`The thread "${clip(stripControl(t.title), 60)}" is a fork, but T3 does not name a usable run of its parent. It starts after the last message of the parent.`);
+      }
+      prefixLines = parent.lines.slice(0, index + 1);
+      forkEntryId = parent.entryIds[index]!;
+      note =
+        "This thread is a fork of the thread above. The messages before this note are the history of the parent up to the fork point. " +
+        "An import tool converted it from T3 Code. Paths in old tool calls name files on another machine.";
+    } else if (item.kind === "delegate") {
+      note =
+        "This thread comes from T3 Code. An import tool converted it. It was a delegate of another thread" +
+        (item.oldParentTitle !== null ? ` ("${clip(stripControl(item.oldParentTitle), 100)}")` : "") +
+        ". Paths in old tool calls name files on another machine. Thinking blocks and exact tool schemas are not kept.";
+    }
     const result = convertThread({
       thread: t,
       key,
-      runs: readRuns(db, t.id),
-      items: readItems(db, t.id),
+      runs: parentData.get(t.id)?.runs ?? readRuns(db, t.id),
+      items: parentData.get(t.id)?.items ?? readItems(db, t.id),
       attachments: store,
       options,
+      prefixLines,
+      refCutoff: cutoffs.get(t.id),
+      syntheticDelegates: extra,
+      note,
     });
+    return { result, forkEntryId };
+  };
+
+  for (const item of plan.threads) {
+    const t = item.thread;
+    const key = keys.get(t.id)!;
+    let extra = synthetic.get(t.id) ?? [];
+    let { result, forkEntryId } = convert(item, extra);
+    // A delegate that has no call in the file of its parent gets a call that the tool adds.
+    const missing = plan.threads.filter(
+      (c) => c.parent === item && c.kind === "delegate" && !c.flattened && !result.delegateCalls.some((d) => d.childThreadId === c.thread.id),
+    );
+    if (missing.length > 0) {
+      for (const c of missing) {
+        c.flattened = true;
+        c.oldParentTitle = item.title;
+        c.title = flattenedTitle(c.thread.title, item.title);
+        warnings.push(`The thread "${clip(stripControl(c.thread.title), 60)}" has no delegate call in its parent. The tool added a call.`);
+        extra = [...extra, { childThreadId: c.thread.id, title: c.title, oldParentTitle: item.title }];
+      }
+      synthetic.set(t.id, extra);
+      ({ result, forkEntryId } = convert(item, extra));
+    }
+    results.set(t.id, result);
     warnings.push(...result.warnings);
+
+    let parentKey: string | null = null;
+    let callId: string | null = null;
+    if (item.parent !== null) {
+      parentKey = keys.get(item.parent.thread.id)!;
+      if (item.kind === "delegate") {
+        const pr = results.get(item.parent.thread.id)!;
+        const call = [...pr.delegateCalls, ...pr.syntheticCalls].find((d) => d.childThreadId === t.id);
+        callId = call!.toolCallId;
+      }
+    }
     const created = isoTime(t.createdAt, t.createdAt);
     const updated = isoTime(t.updatedAt, created);
     threads.push({
       key,
-      project_key: projectKeys.get(t.projectId)!,
-      title: clip(stripControl(t.title), 1024) || "Untitled thread",
+      project_key: projectKeys.get(planRoot(item).thread.projectId)!,
+      title: clip(stripControl(item.title), 1024) || "Untitled thread",
       created_at: created,
       updated_at: Date.parse(updated) < Date.parse(created) ? created : updated,
-      kind: "root",
-      parent_key: null,
-      parent_tool_call_id: null,
-      fork_entry_id: null,
+      kind: item.kind,
+      parent_key: parentKey,
+      parent_tool_call_id: callId,
+      fork_entry_id: item.kind === "fork" || item.kind === "side_chat" ? forkEntryId : null,
       file: `sessions/${key}.jsonl`,
       model_hint: textOrNull(t.model),
       archived: t.archived,
@@ -150,7 +258,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
       totalBytes += a.size;
       attachmentFiles.push({ path: `attachments/${key}/${a.name}`, data: () => readFileSync(a.sourcePath) });
     }
-    summary.push({ id: t.id, title: t.title, entries: result.entryCount });
+    summary.push({ id: t.id, title: t.title, entries: result.entryCount, kind: item.kind });
   }
 
   const limitProblems: string[] = [];
@@ -178,7 +286,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     },
     projects,
     threads,
-    warnings: warnings.map((w) => clip(w, 4096)),
+    warnings: [...new Set(warnings)].map((w) => clip(w, 4096)),
     counts: { projects: projects.length, threads: threads.length, attachments: attachmentFiles.length },
   };
   // Compact JSON keeps the manifest small. The limit of Perry is 1 MiB.
@@ -192,3 +300,36 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
   return { manifest, files, warnings, threads: summary, totalBytes };
 }
 
+
+/** The root of a thread in T3, or `null` when a parent is missing. */
+function rootOf(thread: T3Thread, all: Map<string, T3Thread>): T3Thread | null {
+  const seen = new Set<string>();
+  let current: T3Thread | undefined = thread;
+  while (current && current.parentId !== null && !seen.has(current.id)) {
+    seen.add(current.id);
+    current = all.get(current.parentId);
+  }
+  return current && current.parentId === null ? current : null;
+}
+
+/** The root of a planned thread. */
+function planRoot(item: PlannedThread): PlannedThread {
+  let current = item;
+  while (current.parent !== null) current = current.parent;
+  return current;
+}
+
+/**
+ * The `ordinal` of the last item that a fork copies from its parent: the last item of the fork
+ * run, or of the runs before it. `undefined` when the run is not in the data of the parent.
+ */
+export function forkOrdinal(items: T3Item[], runs: T3Run[], runId: string | null): number | undefined {
+  const run = runId === null ? undefined : runs.find((r) => r.id === runId);
+  if (!run) return undefined;
+  const before = new Set(runs.filter((r) => r.ordinal <= run.ordinal).map((r) => r.id));
+  let max = -1;
+  for (const item of items) {
+    if (item.runId !== null && before.has(item.runId)) max = Math.max(max, item.ordinal);
+  }
+  return max;
+}
