@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { BundleError } from "../src/bundle/build.ts";
+import { BundleError, DEFAULT_MAX_BUNDLE_BYTES } from "../src/bundle/build.ts";
+import { tarSize } from "../src/bundle/tar.ts";
+import { takeSnapshot } from "../src/reader/snapshot.ts";
+import { buildBundle } from "../src/bundle/build.ts";
 import { buildStandardFixture, IDS, type FixtureBuilder } from "./fixtures/generate.ts";
 import { bundleFrom, makeTempDir } from "./support/helpers.ts";
 
@@ -111,5 +114,71 @@ describe("refusals", () => {
 
   test("one bad project refuses the whole bundle and writes nothing", () => {
     expect(problems([IDS.claude, IDS.noRemote])).toHaveLength(1);
+  });
+});
+
+describe("size limit", () => {
+  const build = (options: Record<string, unknown>) => {
+    const snapshot = takeSnapshot(fixture.dbPath);
+    try {
+      return buildBundle(snapshot, [IDS.claude], { appVersion: "0.0.0-test", children: false, ...options });
+    } finally {
+      snapshot.close();
+    }
+  };
+  const refusal = (options: Record<string, unknown>): string[] => {
+    try {
+      build(options);
+    } catch (error) {
+      if (error instanceof BundleError) return error.problems;
+      throw error;
+    }
+    return [];
+  };
+
+  test("the default limit is 256 MiB", () => {
+    expect(DEFAULT_MAX_BUNDLE_BYTES).toBe(268_435_456);
+  });
+
+  test("tarSize counts headers, padded bodies and the two end blocks", () => {
+    expect(tarSize([])).toBe(1024);
+    expect(tarSize([1, 512, 513])).toBe(1024 + 3 * 512 + 512 + 512 + 1024);
+  });
+
+  test("tarSize equals the size of the tar file that the tool writes", () => {
+    const built = build({});
+    const actual = built.files.reduce((n, f) => n + 512 + Math.ceil((typeof f.data === "function" ? f.data() : f.data).length / 512) * 512, 1024);
+    expect(built.tarBytes).toBe(actual);
+  });
+
+  test("a small limit refuses the bundle with the size, the limit, the option and the server setting", () => {
+    const p = refusal({ maxBundleBytes: 4096 });
+    expect(p).toHaveLength(1);
+    expect(p[0]).toMatch(/^The (bundle|session file .*) would be \d+ bytes\. The limit is 4096 bytes\./);
+    expect(p[0]).toContain("--max-bundle-size");
+    expect(p[0]).toContain("import size setting of the server");
+  });
+
+  test("the limit is exact: the bundle passes at its own size and fails one byte below", () => {
+    const size = build({}).tarBytes;
+    expect(build({ maxBundleBytes: size }).tarBytes).toBe(size);
+    const p = refusal({ maxBundleBytes: size - 1 });
+    expect(p.join("\n")).toContain(`The limit is ${size - 1} bytes`);
+  });
+
+  test("the limit of one session file follows the option", () => {
+    const built = build({});
+    const biggest = Math.max(...built.files.filter((f) => f.path.startsWith("sessions/")).map((f) => (f.data as Uint8Array).length));
+    const p = refusal({ maxBundleBytes: biggest - 1 });
+    expect(p[0]).toContain("The session file sessions/");
+    expect(p[0]).toContain(`The limit is ${biggest - 1} bytes`);
+  });
+
+  test("a bundle over the warning size gets a warning; a bundle below it does not", () => {
+    const size = build({}).tarBytes;
+    const warned = build({ warnAboveBytes: size - 1 });
+    expect(warned.warnings).toContain(`The bundle is ${size} bytes. It works only with a server whose import size limit is at least ${size} bytes.`);
+    expect(build({ warnAboveBytes: size }).warnings.some((w) => w.startsWith("The bundle is "))).toBe(false);
+    expect(build({}).warnings.some((w) => w.startsWith("The bundle is "))).toBe(false);
   });
 });

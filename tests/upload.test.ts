@@ -127,6 +127,35 @@ describe("upload", () => {
     });
   }
 
+  describe("413 too_large", () => {
+    const HINT = "ask an admin to change the import size setting of the server";
+    test("shows the limit that the message of the server names", async () => {
+      reply = json(413, { code: "too_large", message: "the bundle is larger than 268435456 bytes" });
+      const r = await upload(["--yes"]);
+      expect(r.err).toContain("The server limit is 268435456 bytes.");
+      expect(r.err).toContain(HINT);
+    });
+    test("shows the limit from a numeric field of the answer", async () => {
+      reply = json(413, { code: "too_large", message: "too big", limit_bytes: 1048576 });
+      const r = await upload(["--yes"]);
+      expect(r.err).toContain("The server limit is 1048576 bytes.");
+    });
+    test("shows no limit when the value is not valid", async () => {
+      for (const body of [{ code: "too_large", message: "x", limit_bytes: -5 }, { code: "too_large", message: "x", limit_bytes: "big" }, { code: "too_large", message: "larger than 0 bytes" }]) {
+        reply = json(413, body);
+        const r = await upload(["--yes"]);
+        expect(r.err).not.toContain("The server limit is");
+        expect(r.err).toContain(HINT);
+      }
+    });
+    test("keeps the hint for an answer that is not JSON", async () => {
+      reply = () => new Response("Request Entity Too Large", { status: 413 });
+      const r = await upload(["--yes"]);
+      expect(r.err).not.toContain("The server limit is");
+      expect(r.err).toContain(HINT);
+    });
+  });
+
   test("an answer that is not JSON still gives a clear error", async () => {
     reply = () => new Response("<html>Bad gateway</html>", { status: 502 });
     const r = await upload(["--yes"]);
