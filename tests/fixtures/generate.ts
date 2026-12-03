@@ -70,9 +70,24 @@ export interface ItemSpec {
   startedAt?: string;
 }
 
-function git(cwd: string, args: string[]): void {
-  const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
+/**
+ * Make a git repository from plain files. This starts no git process, which is slow on Windows.
+ * Git reads the result like a repository from `git init`.
+ */
+function makeRepository(folder: string, remote: string | null, defaultBranch: string | null): void {
+  const gitDir = join(folder, ".git");
+  mkdirSync(join(gitDir, "objects"), { recursive: true });
+  mkdirSync(join(gitDir, "refs", "heads"), { recursive: true });
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  let config = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n";
+  if (remote !== null) {
+    config += `[remote "origin"]\n\turl = ${remote}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+    if (defaultBranch) {
+      mkdirSync(join(gitDir, "refs", "remotes", "origin"), { recursive: true });
+      writeFileSync(join(gitDir, "refs", "remotes", "origin", "HEAD"), `ref: refs/remotes/origin/${defaultBranch}\n`);
+    }
+  }
+  writeFileSync(join(gitDir, "config"), config);
 }
 
 export class FixtureBuilder {
@@ -89,6 +104,8 @@ export class FixtureBuilder {
     mkdirSync(join(this.dataDir, "attachments"), { recursive: true });
     this.dbPath = join(this.dataDir, "statev2.sqlite");
     this.db = new Database(this.dbPath);
+    // A fixture does not need to survive a crash. Without a sync for each write, many inserts are fast on Windows.
+    this.db.exec("PRAGMA synchronous = OFF");
     this.db.exec(SCHEMA);
     this.db
       .query("INSERT INTO effect_sql_migrations (migration_id, created_at, name) VALUES (?, ?, ?)")
@@ -105,13 +122,7 @@ export class FixtureBuilder {
     const folder = join(this.dataDir, "..", "repos", spec.id);
     mkdirSync(folder, { recursive: true });
     if (spec.remote !== false) {
-      git(folder, ["init", "-q"]);
-      if (spec.remote !== null && spec.remote !== undefined) {
-        git(folder, ["remote", "add", "origin", spec.remote]);
-        if (spec.defaultBranch) {
-          git(folder, ["symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${spec.defaultBranch}`]);
-        }
-      }
+      makeRepository(folder, spec.remote ?? null, spec.defaultBranch ?? null);
     }
     this.db
       .query("INSERT INTO projection_projects (project_id, title, workspace_root, created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?)")
