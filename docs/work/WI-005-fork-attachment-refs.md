@@ -1,6 +1,6 @@
 # WI-005: Keep attachment references in the copied part of a fork
 
-- Status: todo
+- Status: in-progress
 - Plan item: –
 - Depends on: WI-002, Perry WI-133
 - Branch: `ssttevee/fork-attachment-refs`
