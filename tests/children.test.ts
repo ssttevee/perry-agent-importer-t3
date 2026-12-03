@@ -45,6 +45,11 @@ describe("children in the bundle", () => {
     expect(thread(b, CIDS.archived)).toMatchObject({ kind: "delegate", archived: true, parent_key: root.key });
   });
 
+  test("a fork that has only forkedFrom is still a child of its parent", () => {
+    const b = build();
+    expect(thread(b, CIDS.forkNoLineage)).toMatchObject({ kind: "fork", parent_key: thread(b, CIDS.root).key });
+  });
+
   test("a fork of a fork has the fork as its parent", () => {
     const b = build();
     expect(thread(b, CIDS.forkOfFork)).toMatchObject({ kind: "fork", parent_key: thread(b, CIDS.fork).key });

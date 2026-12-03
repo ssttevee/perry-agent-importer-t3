@@ -52,7 +52,7 @@ export interface ThreadSpec {
   deleted?: boolean;
   branch?: string | null;
   /** Make the thread a delegate or a fork. */
-  parent?: { id: string; relationship: "subagent" | "fork"; sideChat?: boolean; forkRunId?: string };
+  parent?: { id: string; relationship: "subagent" | "fork"; sideChat?: boolean; forkRunId?: string; noLineage?: boolean };
 }
 
 export interface RunSpec {
@@ -141,7 +141,7 @@ export class FixtureBuilder {
       modelSelection: { instanceId: provider, model: spec.model ?? "synthetic-model-1" },
       branch: spec.branch === undefined ? "feature/synthetic" : spec.branch,
       worktreePath: "/synthetic/worktree",
-      lineage: spec.parent
+      lineage: spec.parent && !spec.parent.noLineage
         ? {
             parentThreadId: spec.parent.id,
             relationshipToParent: spec.parent.relationship,
@@ -358,6 +358,7 @@ export const CIDS = {
   archived: "c-archived",
   missingCall: "c-missing-call",
   elsewhere: "c-elsewhere",
+  forkNoLineage: "c-fork-no-lineage",
 } as const;
 
 /** A fake token that has the form of a GitHub token. It is made at run time and it is not real. */
@@ -416,6 +417,8 @@ export function buildChildrenFixture(root: string): FixtureBuilder {
   f.addItem(CIDS.forkOfFork, { type: "user_message", payload: { text: "And a third way." } });
   f.addThread({ id: CIDS.noRun, projectId: CIDS.alpha, title: "A fork with no run", parent: { id: CIDS.fork, relationship: "fork", forkRunId: "run-that-is-gone" } });
   f.addItem(CIDS.noRun, { type: "user_message", payload: { text: "Where do I start?" } });
+  f.addThread({ id: CIDS.forkNoLineage, projectId: CIDS.alpha, title: "A fork with no lineage", parent: { id: CIDS.root, relationship: "fork", forkRunId: "root-r1", noLineage: true } });
+  f.addItem(CIDS.forkNoLineage, { type: "user_message", payload: { text: "Only forkedFrom names my parent." } });
   f.addThread({ id: CIDS.side, projectId: CIDS.alpha, title: "A side chat", parent: { id: CIDS.root, relationship: "fork", sideChat: true, forkRunId: "root-r2" } });
   f.addItem(CIDS.side, { type: "user_message", payload: { text: "A side question." } });
 

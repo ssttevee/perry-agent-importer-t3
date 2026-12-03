@@ -81,6 +81,7 @@ export function readThreads(db: Database): T3Thread[] {
               CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.forkedFrom') END AS forked_type,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END AS parent_id,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END AS side_chat,
+              CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.type') END AS fork_kind,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.runId') END AS fork_run_id,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.threadId') END AS fork_thread_id,
               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.branch') END AS branch,
@@ -99,8 +100,15 @@ export function readThreads(db: Database): T3Thread[] {
     archived: r.archived_at !== null,
     deleted: r.deleted_at !== null,
     isRoot: r.relationship === null && (r.forked_type === null || r.forked_type === "null"),
-    parentId: typeof r.parent_id === "string" && r.parent_id !== "" ? r.parent_id : null,
-    relationship: r.relationship === "subagent" || r.relationship === "fork" ? r.relationship : null,
+    // A fork that has only `forkedFrom` (no `lineage`) still names its parent thread.
+    parentId:
+      typeof r.parent_id === "string" && r.parent_id !== ""
+        ? r.parent_id
+        : typeof r.fork_thread_id === "string" && r.fork_thread_id !== "" ? r.fork_thread_id : null,
+    relationship:
+      r.relationship === "subagent" || r.relationship === "fork"
+        ? r.relationship
+        : r.fork_kind === "run" ? "fork" : null,
     sideChat: r.side_chat === 1 || r.side_chat === true,
     forkRunId: typeof r.fork_run_id === "string" && r.fork_run_id !== "" ? r.fork_run_id : null,
     forkThreadId: typeof r.fork_thread_id === "string" && r.fork_thread_id !== "" ? r.fork_thread_id : null,
