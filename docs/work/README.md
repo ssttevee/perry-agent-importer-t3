@@ -7,3 +7,4 @@ The plan is in the Perry repository, `docs/research/t3-import.md` section 9.2. I
 | [WI-001](WI-001-main-thread.md) | Scaffold, T3 reader, convert the main thread, `list` and `bundle` | I4 | Perry WI-128 | done |
 | [WI-002](WI-002-children-picker-upload.md) | Children, picker, mask step, `upload` | I5 | WI-001, Perry WI-130 | todo |
 | [WI-003](WI-003-docs-live-check.md) | Docs and a live check with a Perry server | I6 | WI-002 | todo |
+| [WI-004](WI-004-windows-tests.md) | Five tests fail on Windows | – | WI-001 | todo |
