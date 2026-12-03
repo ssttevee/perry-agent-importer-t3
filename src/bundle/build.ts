@@ -126,11 +126,10 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
   let totalBytes = 0;
 
   // Facts that the tool must know before it converts a parent: the children that get a link that
-  // the tool adds, and the last message that a fork copies.
+  // the tool adds.
   const keys = new Map<string, string>();
   for (const item of plan.threads) keys.set(item.thread.id, makeKey("t", item.thread.id, takenThreads));
   const synthetic = new Map<string, SyntheticDelegate[]>();
-  const cutoffs = new Map<string, number>(); // parent id -> last item that a child copies
   const forkCutoff = new Map<string, number | undefined>(); // child id -> item ordinal of its fork run
   const parentData = new Map<string, { items: T3Item[]; runs: T3Run[] }>();
   const dataOf = (id: string) => {
@@ -152,8 +151,6 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
       const { items, runs } = dataOf(parent.id);
       const cutoff = forkOrdinal(items, runs, item.thread.forkRunId);
       forkCutoff.set(item.thread.id, cutoff);
-      // With no usable run, the fork copies the whole parent.
-      cutoffs.set(parent.id, Math.max(cutoffs.get(parent.id) ?? -1, cutoff ?? Number.MAX_SAFE_INTEGER));
     }
   }
 
@@ -194,7 +191,6 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
       attachments: store,
       options,
       prefixLines,
-      refCutoff: cutoffs.get(t.id),
       syntheticDelegates: extra,
       note,
     });

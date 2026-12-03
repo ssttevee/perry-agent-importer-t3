@@ -30,7 +30,7 @@ bun src/main.ts upload <file.tar> --server <url> --workspace <id> [--token-file 
 The bundle follows the rules of the format.
 
 - A delegate has `kind` `delegate`, the key of its parent and the id of the `delegate` call in the file of the parent.
-- A fork or a side chat copies the lines of the file of its parent, byte for byte, up to the last message of the T3 run that it starts at. `fork_entry_id` names that entry. A reference to an attachment in the copied part becomes a text note, because a reference must name an attachment of the own thread.
+- A fork or a side chat copies the lines of the file of its parent, byte for byte, up to the last message of the T3 run that it starts at. `fork_entry_id` names that entry. A reference to an attachment in the copied part stays as it is. It names the thread whose line it is: the parent or, for a fork of a fork, the thread whose line the parent copied. The bundle holds each attachment file one time, and the parent and the child point to the same file.
 - Perry allows only a root or a fork as a parent. A thread that is nested deeper (for example a delegate of a delegate) becomes a delegate of the nearest root or fork. The tool adds a `delegate` call and its result at the end of that file, and the title of the thread names its old parent: `Title (T3 parent: Old parent)`. A deleted child, and a child of another project, is left out with a warning.
 - `source_id` is the T3 thread id. Archived children keep `archived: true`.
 

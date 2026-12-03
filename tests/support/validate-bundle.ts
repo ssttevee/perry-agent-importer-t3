@@ -205,6 +205,8 @@ export function validateBundle(bytes: Uint8Array, opts: { maxLineBytes?: number 
   const headerIds = new Set<string>();
   const lines = new Map<string, string[]>();
   const delegateCalls = new Map<string, Map<string, number>>();
+  const refs: { thread: string; row: number; key: string; name: string; where: string }[] = [];
+  let currentRow = 0;
   for (const thread of manifest.threads) {
     const text = new TextDecoder().decode(files.get(thread.file)!);
     const rows = text.split("\n");
@@ -220,6 +222,7 @@ export function validateBundle(bytes: Uint8Array, opts: { maxLineBytes?: number 
     let titled = false;
     for (const [index, row] of rows.entries()) {
       const n = index + 1;
+      currentRow = index;
       if (new TextEncoder().encode(row).length > maxLine) { fail("line_too_large", at(n)); continue; }
       let value: any;
       try { value = JSON.parse(row); } catch { fail("invalid_session_json", at(n)); continue; }
@@ -298,9 +301,8 @@ export function validateBundle(bytes: Uint8Array, opts: { maxLineBytes?: number 
     }
 
     function checkRefs(text: string, where: string): void {
-      for (const match of text.matchAll(REF)) {
-        if (match[1] !== thread.key || !attachments.get(thread.key)?.has(match[2]!)) fail("invalid_attachment_ref", where);
-      }
+      // The key rule depends on the copied part of the file. It is checked after all files are read.
+      for (const match of text.matchAll(REF)) refs.push({ thread: thread.key, row: currentRow, key: match[1]!, name: match[2]!, where });
       const marks = text.split("<perry-import://").length - 1;
       const good = [...text.matchAll(REF)].length;
       if (marks !== good) fail("invalid_attachment_ref", where);
@@ -354,6 +356,7 @@ export function validateBundle(bytes: Uint8Array, opts: { maxLineBytes?: number 
   }
 
   // Delegates and forks.
+  const copiedEnd = new Map<string, number>(); // child key -> index of its last copied row
   for (const [i, thread] of manifest.threads.entries()) {
     if (thread.kind === "delegate") {
       if (delegateCalls.get(thread.parent_key)?.get(thread.parent_tool_call_id) !== 1) {
@@ -368,7 +371,17 @@ export function validateBundle(bytes: Uint8Array, opts: { maxLineBytes?: number 
       const b = find(theirs);
       if (a < 1 || a !== b) { fail("invalid_fork", `threads[${i}].fork_entry_id`); continue; }
       for (let k = 1; k <= a; k++) if (mine[k] !== theirs[k]) fail("invalid_fork", `${thread.file}:${k + 1}`);
+      copiedEnd.set(thread.key, a);
     }
   }
+
+  // References to attachments (section 4.8). A line of the copied part of a child is the same line as
+  // in the parent, so it is valid when it is valid there. Any other line can name only its own thread.
+  const refValid = (threadKey: string, row: number, key: string, name: string): boolean => {
+    const end = copiedEnd.get(threadKey);
+    if (end !== undefined && row <= end) return refValid(threadsByKey.get(threadKey).parent_key, row, key, name);
+    return key === threadKey && attachments.get(key)?.has(name) === true;
+  };
+  for (const r of refs) if (!refValid(r.thread, r.row, r.key, r.name)) fail("invalid_attachment_ref", r.where);
   return report();
 }

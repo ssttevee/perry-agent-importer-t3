@@ -375,6 +375,8 @@ export function buildChildrenFixture(root: string): FixtureBuilder {
   f.addProject({ id: CIDS.other, title: "Other", remote: "https://example.test/org/other.git" });
   f.addAttachment("att-early", "early notes\n", ".txt");
   f.addAttachment("att-late", "late notes\n", ".txt");
+  f.addAttachment("att-fork-copied", "fork notes\n", ".txt");
+  f.addAttachment("att-fork-later", "fork later notes\n", ".txt");
 
   f.addThread({ id: CIDS.root, projectId: CIDS.alpha, title: "Main work" });
   for (const r of ["r1", "r2", "r3"]) f.addRun(CIDS.root, { id: `root-${r}` });
@@ -411,8 +413,17 @@ export function buildChildrenFixture(root: string): FixtureBuilder {
   // Forks and a side chat of the root.
   f.addThread({ id: CIDS.fork, projectId: CIDS.alpha, title: "A fork", parent: { id: CIDS.root, relationship: "fork", forkRunId: "root-r1" } });
   f.addRun(CIDS.fork, { id: "fork-r1" });
-  f.addItem(CIDS.fork, { type: "user_message", runId: "fork-r1", payload: { text: "Try another way." } });
+  f.addItem(CIDS.fork, {
+    type: "user_message", runId: "fork-r1",
+    payload: { text: "Try another way.", attachments: [{ type: "file", id: "att-fork-copied", name: "fork.txt", mimeType: "text/plain", sizeBytes: 11 }] },
+  });
   f.addItem(CIDS.fork, { type: "assistant_message", runId: "fork-r1", payload: { text: "Another way works." } });
+  // A message after the part that the fork of the fork copies.
+  f.addRun(CIDS.fork, { id: "fork-r2" });
+  f.addItem(CIDS.fork, {
+    type: "user_message", runId: "fork-r2",
+    payload: { text: "One more step.", attachments: [{ type: "file", id: "att-fork-later", name: "fork_later.txt", mimeType: "text/plain", sizeBytes: 17 }] },
+  });
   f.addThread({ id: CIDS.forkOfFork, projectId: CIDS.alpha, title: "A fork of the fork", parent: { id: CIDS.fork, relationship: "fork", forkRunId: "fork-r1" } });
   f.addItem(CIDS.forkOfFork, { type: "user_message", payload: { text: "And a third way." } });
   f.addThread({ id: CIDS.noRun, projectId: CIDS.alpha, title: "A fork with no run", parent: { id: CIDS.fork, relationship: "fork", forkRunId: "run-that-is-gone" } });

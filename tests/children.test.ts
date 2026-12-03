@@ -2,6 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { CIDS, FAKE_TOKEN, buildChildrenFixture, type FixtureBuilder } from "./fixtures/generate.ts";
 import { bundleFrom, makeTempDir } from "./support/helpers.ts";
 import { newMaskStats } from "../src/convert/mask.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeTarFile } from "../src/bundle/tar.ts";
+import { validateBundle } from "./support/validate-bundle.ts";
 import { planTree, flattenedTitle } from "../src/bundle/tree.ts";
 
 const temp = makeTempDir();
@@ -115,15 +119,77 @@ describe("children in the bundle", () => {
     expect(JSON.stringify(b.sessions.get(CIDS.noRun))).toContain("Another way works");
   });
 
-  test("an attachment in the copied part is a text note, and a later attachment stays", () => {
+  const refsOf = (entries: any[]): string[] =>
+    JSON.stringify(entries).match(/<perry-import:\/\/attachments\/[^<>\s"\\]+>/g) ?? [];
+  const attachmentPaths = (b: ReturnType<typeof build>) => [...b.files.keys()].filter((p) => p.startsWith("attachments/"));
+
+  test("an attachment in the copied part is a reference to the parent, and the file is in the bundle one time", () => {
     const b = build();
     const root = thread(b, CIDS.root);
-    const names = [...b.files.keys()].filter((p) => p.startsWith("attachments/"));
-    expect(names).toEqual([expect.stringMatching(new RegExp(`^attachments/${root.key}/\\d+_late\\.txt$`))]);
-    const fork = JSON.stringify(b.sessions.get(CIDS.fork));
-    expect(fork).toContain("attachment not included");
-    expect(fork).not.toContain("perry-import://");
-    expect(JSON.stringify(b.sessions.get(CIDS.root))).toContain("perry-import://");
+    const paths = attachmentPaths(b);
+    // The copied attachment of the root, the later one of the root, and the two of the fork. No file is twice.
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths.filter((p) => p.startsWith(`attachments/${root.key}/`))).toHaveLength(2);
+    expect(paths.filter((p) => p.endsWith("_early.txt"))).toHaveLength(1);
+    const early = paths.find((p) => p.endsWith("_early.txt"))!;
+    const ref = `<perry-import://${early}>`;
+    // The fork and the side chat copy the line with the reference to the root, byte for byte.
+    expect(refsOf(b.sessions.get(CIDS.root)!)).toContain(ref);
+    for (const id of [CIDS.fork, CIDS.side, CIDS.forkNoLineage, CIDS.forkOfFork]) {
+      expect(refsOf(b.sessions.get(id)!)).toContain(ref);
+    }
+    expect(JSON.stringify([...b.sessions.values()])).not.toContain("attachment not included");
+    expect(b.warnings.some((w) => w.includes("text notes, because a fork"))).toBe(false);
+    expect(b.report.errors).toEqual([]);
+  });
+
+  test("a fork of a fork keeps the reference to the thread whose line the fork copied", () => {
+    const b = build();
+    const fork = thread(b, CIDS.fork);
+    const copied = attachmentPaths(b).find((p) => p.endsWith("_fork.txt"))!;
+    expect(copied.startsWith(`attachments/${fork.key}/`)).toBe(true);
+    const ref = `<perry-import://${copied}>`;
+    expect(refsOf(b.sessions.get(CIDS.fork)!)).toContain(ref);
+    expect(refsOf(b.sessions.get(CIDS.forkOfFork)!)).toContain(ref);
+    // The file is only under the fork, not under the fork of the fork.
+    expect(attachmentPaths(b).some((p) => p.startsWith(`attachments/${thread(b, CIDS.forkOfFork).key}/`))).toBe(false);
+  });
+
+  test("a reference after the copied part names only the own thread", () => {
+    const b = build();
+    const root = thread(b, CIDS.root);
+    const fork = thread(b, CIDS.fork);
+    const late = attachmentPaths(b).find((p) => p.endsWith("_late.txt"))!;
+    expect(late.startsWith(`attachments/${root.key}/`)).toBe(true);
+    // The side chat copies up to the second run of the root. The third run is only in the root.
+    expect(refsOf(b.sessions.get(CIDS.side)!)).not.toContain(`<perry-import://${late}>`);
+    expect(refsOf(b.sessions.get(CIDS.root)!)).toContain(`<perry-import://${late}>`);
+    // The later message of the fork is after the part that the fork of the fork copies.
+    const later = attachmentPaths(b).find((p) => p.endsWith("_fork_later.txt"))!;
+    expect(later.startsWith(`attachments/${fork.key}/`)).toBe(true);
+    expect(refsOf(b.sessions.get(CIDS.fork)!)).toContain(`<perry-import://${later}>`);
+    expect(refsOf(b.sessions.get(CIDS.forkOfFork)!)).not.toContain(`<perry-import://${later}>`);
+    // The fork with no usable run copies all of the fork, so it has the later reference as a copy.
+    expect(refsOf(b.sessions.get(CIDS.noRun)!)).toContain(`<perry-import://${later}>`);
+  });
+
+  test("the validator refuses a foreign key in the own part of a child", () => {
+    const b = build();
+    const root = thread(b, CIDS.root);
+    const child = thread(b, CIDS.forkOfFork);
+    const early = attachmentPaths(b).find((p) => p.endsWith("_early.txt"))!;
+    const bad = new TextDecoder().decode(b.files.get(child.file)!).replace(
+      '"content":"And a third way."',
+      `"content":"And a third way. <perry-import://${early}>"`,
+    );
+    expect(bad.includes("And a third way. <perry-import://")).toBe(true);
+    expect(early.startsWith(`attachments/${root.key}/`)).toBe(true);
+    const files = new Map(b.files);
+    files.set(child.file, new TextEncoder().encode(bad));
+    const out = join(temp.dir, "bad-ref.tar");
+    writeTarFile(out, [...files].map(([path, data]) => ({ path, data })));
+    const report = validateBundle(readFileSync(out));
+    expect(report.errors.some((e: any) => e.code === "invalid_attachment_ref")).toBe(true);
   });
 
   test("the bundle is the same when it is made again", () => {

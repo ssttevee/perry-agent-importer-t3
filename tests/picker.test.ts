@@ -178,6 +178,13 @@ describe("mask", () => {
     expect(maskText(text)).toBe(text);
   });
 
+  test("a reference to an attachment stays, even when its name looks like a secret", () => {
+    const ref = `<perry-import://attachments/t-k/1_x-${FAKE_TOKEN}.txt>`;
+    const out = maskText(`token: ${ref}\n${FAKE_TOKEN}`);
+    expect(out).toContain(ref);
+    expect(out.endsWith("[MASKED:github-token]")).toBe(true);
+  });
+
   test("masking twice gives the same text", () => {
     const once = maskText(`a ${FAKE_TOKEN} API_KEY=abcdef123456`);
     expect(maskText(once)).toBe(once);
