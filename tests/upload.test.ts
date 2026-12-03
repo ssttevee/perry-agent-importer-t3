@@ -128,7 +128,7 @@ describe("upload", () => {
   }
 
   describe("413 too_large", () => {
-    const HINT = "ask an admin to change the import size setting of the server";
+    const HINT = "ask an admin to change the server setting api.max_import_bytes (PERRY_API_MAX_IMPORT_BYTES)";
     test("shows the limit that the message of the server names", async () => {
       reply = json(413, { code: "too_large", message: "the bundle is larger than 268435456 bytes" });
       const r = await upload(["--yes"]);

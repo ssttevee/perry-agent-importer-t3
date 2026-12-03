@@ -204,7 +204,7 @@ describe("--max-bundle-size", () => {
     expect(r.code).not.toBe(0);
     expect(existsSync(out)).toBe(false);
     expect(r.err).toContain("--max-bundle-size");
-    expect(r.err).toContain("import size setting of the server");
+    expect(r.err).toContain("api.max_import_bytes (PERRY_API_MAX_IMPORT_BYTES)");
   });
 
   test("a large limit in MiB writes the bundle", async () => {

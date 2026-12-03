@@ -39,6 +39,8 @@ What I did not do:
 - The tool does not name the server setting. Perry WI-135 is not merged, and its name is not known. The vendored format document names only `api.max_import_bytes`, the internal field. The text says "the import size setting of the server". Change it when WI-135 is merged.
 - The tool does not read the limit of the server before the upload.
 
+- Orchestrator (2026-12-03): Perry WI-135 is merged. The messages and the README now name `api.max_import_bytes` and `PERRY_API_MAX_IMPORT_BYTES`.
+
 ## Follow-ups
 
 - When Perry WI-135 is merged: put the name of the setting in the messages, in the README and in the hint of `upload`. Sync the vendored format (`scripts/sync-perry-format.sh`). Check the field that the 413 answer uses for the limit.

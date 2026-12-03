@@ -133,8 +133,8 @@ Limits:
 
 - One bundle can have 256 MiB (268,435,456 bytes) at most, unless you raise the limit (see below). The server refuses a larger bundle with `413`. Select fewer threads and make more than one bundle.
 - The option `--max-bundle-size <size>` of `bundle` and `pick` sets the largest bundle. Give whole bytes (`300000000`), or a whole number with `MiB` or `GiB` (`512MiB`, `1GiB`). The tool ignores the case of the unit. The tool refuses 0, a fraction, a sign and any other text. The limit of one session file follows the same value. The other limits stay fixed.
-- The tool measures the size of the tar file, with the headers and the padding. When the bundle is larger than the limit, the tool writes no file. The message names the size, the limit, the option and the import size setting of the server.
-- A bundle over 256 MiB gets a warning. It works only with a server whose import size limit is at least as large. The admin of the server changes that limit with the import size setting of the server (see the Perry documentation). Raise the option only to the value of the server.
+- The tool measures the size of the tar file, with the headers and the padding. When the bundle is larger than the limit, the tool writes no file. The message names the size, the limit, the option and the server setting `api.max_import_bytes` (environment variable `PERRY_API_MAX_IMPORT_BYTES`).
+- A bundle over 256 MiB gets a warning. It works only with a server whose import size limit is at least as large. The admin of the server changes that limit with the server setting `api.max_import_bytes` (environment variable `PERRY_API_MAX_IMPORT_BYTES`) (see the Perry documentation). Raise the option only to the value of the server.
 - When the server answers `413`, `upload` shows the limit of the server (if the answer names it) and tells you to select fewer threads, or to ask an admin to change the setting.
 - The tool cuts each tool result to 50 KB.
 - A long thread gets a digest (`compaction` entry), so that the model keeps working in its context window. The tool makes the digest without a model, so it holds facts and not a summary of the reasoning. It lists the first user message, a line for each earlier user message, and the files that the agent changed. The last part of the thread stays in full. Set the size of the window with `--context-window`.
@@ -157,7 +157,7 @@ What the import loses or changes:
 | `400 invalid_bundle` | The server did not accept the bundle. | Make the bundle again with the current version of this tool. |
 | `409 already_imported` | A thread of the bundle is in the workspace already. | Make a new bundle without that thread. Nothing was imported. |
 | `409 ambiguous_project` | More than one project has the git remote. | Archive one of the projects. |
-| `413 too_large` | The bundle is larger than the limit of the server (256 MiB by default). | Select fewer threads, or ask an admin to raise the import size setting of the server. |
+| `413 too_large` | The bundle is larger than the limit of the server (256 MiB by default). | Select fewer threads, or ask an admin to raise the server setting `api.max_import_bytes` (environment variable `PERRY_API_MAX_IMPORT_BYTES`). |
 | `401` | The token is not valid or it has expired. | Delete the token file. Run `login` again. |
 | `403` | The token has no right to make sessions in the workspace. | Use a token of a user who is a member of the workspace with this right. |
 | `404` | The server has no such workspace, or the token cannot see it. | Check the workspace id. |

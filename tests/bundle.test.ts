@@ -156,7 +156,7 @@ describe("size limit", () => {
     expect(p).toHaveLength(1);
     expect(p[0]).toMatch(/^The (bundle|session file .*) would be \d+ bytes\. The limit is 4096 bytes\./);
     expect(p[0]).toContain("--max-bundle-size");
-    expect(p[0]).toContain("import size setting of the server");
+    expect(p[0]).toContain("api.max_import_bytes (PERRY_API_MAX_IMPORT_BYTES)");
   });
 
   test("the limit is exact: the bundle passes at its own size and fails one byte below", () => {

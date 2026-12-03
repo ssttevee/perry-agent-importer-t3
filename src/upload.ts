@@ -181,7 +181,7 @@ const HINTS: Record<string, string> = {
   already_imported:
     "A thread of this bundle is in the workspace already. The server imported nothing from this bundle. Make a new bundle without that thread.",
   too_large:
-    "Select fewer threads and make more than one bundle, or ask an admin to change the import size setting of the server.",
+    "Select fewer threads and make more than one bundle, or ask an admin to change the server setting api.max_import_bytes (PERRY_API_MAX_IMPORT_BYTES).",
   runner_outdated: "The workspace container is too old. Recreate the workspace container. Then upload again.",
   invalid_bundle: "The server did not accept the bundle. Make the bundle again with the current version of this tool.",
 };

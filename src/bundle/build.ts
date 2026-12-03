@@ -280,7 +280,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     throw new BundleError([`The bundle would have ${fileCount} files. The limit is ${BUNDLE_LIMITS.files}. Select fewer threads.`]);
   }
   const maxBytes = options.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES;
-  const hint = "Use --max-bundle-size to change the limit, or select fewer threads. Check the import size setting of the server.";
+  const hint = "Use --max-bundle-size to change the limit, or select fewer threads. Check the server setting api.max_import_bytes (PERRY_API_MAX_IMPORT_BYTES).";
   for (const f of sessionFiles) {
     const size = (f.data as Uint8Array).length;
     if (size > maxBytes) {
