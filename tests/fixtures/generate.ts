@@ -423,7 +423,7 @@ export function buildChildrenFixture(root: string): FixtureBuilder {
   f.addThread({ id: CIDS.deleted, projectId: CIDS.alpha, title: "Deleted delegate", deleted: true, parent: { id: CIDS.root, relationship: "subagent" } });
   f.addThread({ id: CIDS.deletedChild, projectId: CIDS.alpha, title: "Child of a deleted thread", parent: { id: CIDS.deleted, relationship: "subagent" } });
   f.addItem(CIDS.deletedChild, { type: "user_message", payload: { text: "I still exist." } });
-  f.addThread({ id: CIDS.archived, projectId: CIDS.alpha, title: "Archived delegate", archived: true, parent: { id: CIDS.root, relationship: "subagent" } });
+  f.addThread({ id: CIDS.archived, projectId: CIDS.alpha, title: `Archived delegate ${FAKE_TOKEN}`, archived: true, parent: { id: CIDS.root, relationship: "subagent" } });
   f.addItem(CIDS.archived, { type: "user_message", payload: { text: "Old delegate work." } });
   f.addThread({ id: CIDS.missingCall, projectId: CIDS.alpha, title: "Delegate with no call", parent: { id: CIDS.root, relationship: "subagent" } });
   f.addItem(CIDS.missingCall, { type: "user_message", payload: { text: "Who called me?" } });

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { convertThread, type ConvertOptions, type ConvertResult, type SyntheticDelegate } from "../convert/session.ts";
+import { maskText } from "../convert/mask.ts";
 import { clip, isoTime, makeKey, stripControl } from "../convert/util.ts";
 import { AttachmentStore } from "../reader/attachments.ts";
 import { lookupGit } from "../reader/git.ts";
@@ -238,7 +239,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     threads.push({
       key,
       project_key: projectKeys.get(planRoot(item).thread.projectId)!,
-      title: clip(stripControl(item.title), 1024) || "Untitled thread",
+      title: clip(stripControl(options.mask ? maskText(item.title, options.mask) : item.title), 1024) || "Untitled thread",
       created_at: created,
       updated_at: Date.parse(updated) < Date.parse(created) ? created : updated,
       kind: item.kind,
@@ -286,7 +287,7 @@ export function buildBundle(snapshot: Snapshot, threadIds: string[], options: Bu
     },
     projects,
     threads,
-    warnings: [...new Set(warnings)].map((w) => clip(w, 4096)),
+    warnings: [...new Set(warnings)].map((w) => clip(options.mask ? maskText(w, options.mask) : w, 4096)),
     counts: { projects: projects.length, threads: threads.length, attachments: attachmentFiles.length },
   };
   // Compact JSON keeps the manifest small. The limit of Perry is 1 MiB.
