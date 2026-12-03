@@ -82,7 +82,7 @@ The command uses the desktop sign-in of Perry.
 - The token file must not exist. The tool does not replace a file. Delete the old file first.
 - The file gets mode `0600` on Linux and macOS. On Windows the file gets the default access rights of its folder. Put it in a folder that only you can read.
 - The folder of the file must exist.
-- The tool stops after 10 minutes. Use `--timeout <seconds>` to change this.
+- The tool stops after 10 minutes. Use `--timeout <seconds>` to change this (up to 2147483).
 - The browser must run on the machine of the tool, because the callback goes to `127.0.0.1`. On a remote shell, forward the port, or run the command on your own machine.
 - The token has an expiry time. The server sets it. When the token expires, delete the file and run `login` again.
 - With `http://` and a host that is not loopback (for example `http://192.0.2.10:8080`), the tool warns that the sign-in has no encryption. Use `https://`.
@@ -160,7 +160,7 @@ What the import loses or changes:
 | `The token file ... exists already` | `login` does not replace a file. | Delete the file, or use another path. |
 | `Timeout: the sign-in did not finish` | You did not sign in in time. | Run `login` again. Use `--timeout` for more time. |
 | `The callback has a state that does not match` | Another program, or an old browser tab, called the callback. | Run `login` again. Use only the new URL. |
-| `The server refused the code` | The code is unknown, expired or used already. | Run `login` again. |
+| `The server refused the code` | The code is unknown, expired or used already, or the server has a fault. | Run `login` again. |
 | `The token request failed` | The tool cannot reach the server, or the server redirected the request. | Check the server URL. The tool does not follow redirects. |
 
 After an error of `upload`, nothing was imported. The route imports all or nothing.

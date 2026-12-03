@@ -205,12 +205,13 @@ describe("login", () => {
   });
 
   test("an error answer of the exchange gives an error and no file", async () => {
-    reply = () => Response.json({ code: "bad_request", message: "the code is unknown or expired" }, { status: 400 });
+    // A proxy can echo the code. The tool must not print the answer text.
+    reply = () => Response.json({ code: "bad_request", message: `bad code ${CODE}` }, { status: 400 });
     const file = join(dir, "token");
     const r = await cli(["login", "--server", base, "--token-file", file], { openBrowser: goodBrowser() });
     expect(r.code).toBe(1);
     expect(r.err).toContain("HTTP 400");
-    expect(r.err).toContain("unknown or expired");
+    expect(r.err).toContain("unknown, expired or used already");
     expect(existsSync(file)).toBe(false);
     expect(r.out + r.err).not.toContain(CODE);
   });
@@ -271,6 +272,24 @@ describe("login", () => {
     });
     expect(r.code).toBe(1);
     expect(aborted).toBe(true);
+    expect(r.err).toContain("Timeout");
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a timeout while the body of the answer is pending gives a timeout error", async () => {
+    const file = join(dir, "token");
+    const r = await cli(["login", "--server", base, "--token-file", file, "--timeout", "0.5"], {
+      openBrowser: goodBrowser(),
+      fetch: (async (_url: unknown, init: RequestInit) => {
+        const body = new ReadableStream({
+          start(controller) {
+            init.signal!.addEventListener("abort", () => controller.error(new Error("aborted")));
+          },
+        });
+        return new Response(body, { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    expect(r.code).toBe(1);
     expect(r.err).toContain("Timeout");
     expect(existsSync(file)).toBe(false);
   });
@@ -336,6 +355,7 @@ describe("login", () => {
     expect((await cli(["login", "--server", base], { env: {} })).code).toBe(2);
     expect((await cli(["login", "--server", base, "--token-file", file, "--timeout", "0"])).code).toBe(2);
     expect((await cli(["login", "--server", base, "--token-file", file, "--timeout", "abc"])).code).toBe(2);
+    expect((await cli(["login", "--server", base, "--token-file", file, "--timeout", "99999999"])).code).toBe(2);
     const bad = await cli(["login", "--server", "ftp://perry.example.org", "--token-file", file]);
     expect(bad.code).toBe(1);
     expect(bad.err).toContain("http");

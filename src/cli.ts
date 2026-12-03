@@ -8,7 +8,7 @@ import { pickThreads, type PickGroup } from "./picker.ts";
 import {
   UploadError, describeFailure, importUrl, isLoopback, readToken, summarizeBundle, uploadBundle,
 } from "./upload.ts";
-import { DEFAULT_LOGIN_TIMEOUT_SECONDS, login, systemBrowser, type OpenBrowser } from "./login.ts";
+import { DEFAULT_LOGIN_TIMEOUT_SECONDS, MAX_LOGIN_TIMEOUT_SECONDS, login, systemBrowser, type OpenBrowser } from "./login.ts";
 import { lookupGit } from "./reader/git.ts";
 import { checkSchema } from "./reader/schema.ts";
 import { ReaderError, resolveDatabasePath, takeSnapshot } from "./reader/snapshot.ts";
@@ -360,8 +360,8 @@ async function loginCommand(args: string[], io: Io): Promise<number> {
   let seconds = DEFAULT_LOGIN_TIMEOUT_SECONDS;
   if (values.timeout !== undefined) {
     seconds = Number(values.timeout);
-    if (!Number.isFinite(seconds) || seconds <= 0) {
-      io.err("--timeout must be a number of seconds, more than 0.\n");
+    if (!Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_LOGIN_TIMEOUT_SECONDS) {
+      io.err(`--timeout must be a number of seconds, more than 0 and at most ${MAX_LOGIN_TIMEOUT_SECONDS}.\n`);
       return 2;
     }
   }

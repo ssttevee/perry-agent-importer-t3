@@ -5,6 +5,8 @@ import { UploadError, isLoopback } from "./upload.ts";
 
 export const TOKEN_NAME = "perry-agent-importer-t3";
 export const DEFAULT_LOGIN_TIMEOUT_SECONDS = 600;
+/** The longest timer delay that the runtime supports is 2^31-1 ms. */
+export const MAX_LOGIN_TIMEOUT_SECONDS = 2_147_483;
 
 export type OpenBrowser = (url: string) => Promise<void>;
 
@@ -180,7 +182,13 @@ export async function login(opts: LoginOptions): Promise<void> {
       if (abort.signal.aborted) throw new LoginError(`Timeout: the sign-in did not finish in ${Math.round(opts.timeoutMs / 1000)} seconds.`);
       throw new LoginError(`The token request failed: ${(error as Error).message}`);
     }
-    const text = await response.text().catch(() => "");
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (abort.signal.aborted) throw new LoginError(`Timeout: the sign-in did not finish in ${Math.round(opts.timeoutMs / 1000)} seconds.`);
+      throw new LoginError(`The token request failed: ${(error as Error).message}`);
+    }
     let json: any = null;
     try {
       json = text === "" ? null : JSON.parse(text);
@@ -188,9 +196,10 @@ export async function login(opts: LoginOptions): Promise<void> {
       json = null;
     }
     if (response.status !== 200 && response.status !== 201) {
-      const code = typeof json?.code === "string" ? ` (${json.code})` : "";
-      const message = typeof json?.message === "string" ? ` ${json.message}` : "";
-      throw new LoginError(`The server refused the code: HTTP ${response.status}${code}.${message} Run the login command again.`);
+      // The answer text is not printed: a server or a proxy can echo the code.
+      const hint =
+        response.status === 400 ? " The code is unknown, expired or used already." : response.status >= 500 ? " The server has a fault." : "";
+      throw new LoginError(`The server refused the code: HTTP ${response.status}.${hint} Run the login command again.`);
     }
     const token = json?.token;
     if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
