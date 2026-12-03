@@ -1,9 +1,9 @@
 # WI-001: Scaffold, T3 reader and the main thread
 
-- Status: todo
+- Status: in-progress
 - Plan item: I4
 - Depends on: Perry WI-128 (the format)
-- Branch:
+- Branch: ssttevee/main-thread
 
 ## Goal
 
