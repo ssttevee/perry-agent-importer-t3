@@ -70,8 +70,6 @@ export interface ConvertInput {
   options?: ConvertOptions;
   /** For a fork or a side chat: the lines of the parent file after the header, up to the fork entry. */
   prefixLines?: string[];
-  /** A reference to an attachment in an item up to this ordinal becomes a text note. A child copies these lines. */
-  refCutoff?: number;
   /** Children that get a `delegate` call that the tool adds at the end of the file. */
   syntheticDelegates?: SyntheticDelegate[];
   /** The text of the first note of the file. */
@@ -170,7 +168,6 @@ class Converter {
   private blocks: any[] = [];
   private bufferTime = "";
   private bufferOrdinal = -1;
-  private refNotes = 0;
   private bufferProvider = "";
   private bufferModel = "";
   private cuts = 0;
@@ -326,7 +323,6 @@ class Converter {
       seen.add(att.id);
       const label = clip(stripControl(String(att.name ?? att.id)).replace(/[<>]/g, "_"), 120) || "file";
       const found = this.input.attachments.find(att.id);
-      const copied = this.input.refCutoff !== undefined && item.ordinal <= this.input.refCutoff;
       if (!found) {
         this.missingFiles++;
         parts.push(`[attachment not available: ${label}]`);
@@ -347,12 +343,7 @@ class Converter {
         parts.push(`[file omitted: ${label}, ${found.size} bytes, over the limit of 25 MiB]`);
         return;
       }
-      if (copied) {
-        // A child file copies this line. A reference to an attachment of this thread would be wrong there.
-        this.refNotes++;
-        parts.push(`[attachment not included, because a child thread copies this message: ${label}]`);
-        return;
-      }
+      // A child can copy this line. The copy keeps the reference to this thread (format section 4.8).
       const name = this.attachmentName(label);
       this.attachments.push({ name, sourcePath: found.path, size: found.size });
       parts.push(`Attached file: ${label}\n<perry-import://attachments/${this.input.key}/${name}>`);
@@ -568,7 +559,6 @@ class Converter {
     if (this.cuts > 0) this.warnings.push(`${label}: ${this.cuts} long text(s) or tool result(s) were cut.`);
     if (this.omittedImages > 0) this.warnings.push(`${label}: ${this.omittedImages} tool image(s) were replaced by text notes.`);
     if (this.skippedBig > 0) this.warnings.push(`${label}: ${this.skippedBig} file(s) or image(s) were too large and are text notes.`);
-    if (this.refNotes > 0) this.warnings.push(`${label}: ${this.refNotes} attachment(s) are text notes, because a fork or a side chat copies the message.`);
     if (this.missingFiles > 0) this.warnings.push(`${label}: ${this.missingFiles} attachment file(s) were not available and are text notes.`);
   }
 }
