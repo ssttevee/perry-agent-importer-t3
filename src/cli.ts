@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { BundleError, buildBundle } from "./bundle/build.ts";
+import { BundleError, buildBundle, DEFAULT_MAX_BUNDLE_BYTES } from "./bundle/build.ts";
 import { writeBundleFile } from "./bundle/write.ts";
 import { DEFAULT_CONTEXT_WINDOW, ConvertError } from "./convert/session.ts";
 import { MASK_WARNING, describeMask, newMaskStats } from "./convert/mask.ts";
@@ -27,6 +27,8 @@ export interface Io {
   env?: Record<string, string | undefined>;
   /** Open a URL in the browser (login). The default opens the system browser. */
   openBrowser?: OpenBrowser;
+  /** Tests only: a small warning threshold for the size of a bundle. */
+  warnAboveBytes?: number;
   /** The HTTP client (login). The default is the global `fetch`. */
   fetch?: typeof fetch;
 }
@@ -36,11 +38,11 @@ const USAGE = `Usage: perry-agent-importer-t3 <command> [options]
 Commands:
   list [--project <name>] [--json] [--archived]
       Show the root threads of T3 Code, grouped by project.
-  bundle [<thread id>...] --out <file.tar> [--force] [--archived] [--no-children] [--mask]
+  bundle [<thread id>...] --out <file.tar> [--force] [--archived] [--no-children] [--mask] [--max-bundle-size <size>]
       Write a Perry import bundle (perry-import-v1). The bundle holds each thread with its
       child threads (delegates, side chats and forks). With no thread id, in a terminal, the
       picker opens. It groups the threads by project and hides archived threads.
-  pick --out <file.tar> [--project <name>] [--archived] [--no-children] [--mask]
+  pick --out <file.tar> [--project <name>] [--archived] [--no-children] [--mask] [--max-bundle-size <size>]
       Always open the picker. The same as "bundle" with no thread id.
   login --server <url> --token-file <file> [--timeout <seconds>] [--no-browser]
       Sign in to a Perry server in the browser and write a token to a new file (mode 0600).
@@ -57,6 +59,9 @@ Options for bundle and pick:
   --attachments <folder>    The folder of the T3 attachment files. Default: <T3 folder>/attachments
   --context-window <tokens> The context window that the digest of a long thread plans for.
                             Default: ${DEFAULT_CONTEXT_WINDOW}
+  --max-bundle-size <size>  The largest bundle, in bytes, or with MiB or GiB (for example 512MiB).
+                            Default: 256MiB. A larger bundle works only with a server whose
+                            import size setting is at least as large.
   --no-children             Leave out the child threads.
   --mask                    Replace common patterns of secrets (API keys, tokens, private keys)
                             in the text. MASKING IS NOT RELIABLE: it finds only common patterns.
@@ -65,6 +70,16 @@ Options for bundle and pick:
 Environment for upload: PERRY_SERVER, PERRY_WORKSPACE (instead of --server and --workspace).
   --version, --help
 `;
+
+/** Parse a size: whole bytes, or a whole number with MiB or GiB (any case). Return null when it is not valid. */
+export function parseBundleSize(value: string): number | null {
+  const m = /^([0-9]+)(MiB|GiB)?$/i.exec(value);
+  if (!m) return null;
+  const unit = m[2]?.toLowerCase();
+  const bytes = BigInt(m[1]!) * (unit === "gib" ? 1024n ** 3n : unit === "mib" ? 1024n ** 2n : 1n);
+  if (bytes < 1n || bytes > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(bytes);
+}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -204,6 +219,7 @@ async function bundle(args: string[], io: Io, forcePicker: boolean): Promise<num
       force: { type: "boolean", default: false },
       attachments: { type: "string" },
       "context-window": { type: "string" },
+      "max-bundle-size": { type: "string" },
       archived: { type: "boolean", default: false },
       project: { type: "string" },
       "no-children": { type: "boolean", default: false },
@@ -226,6 +242,15 @@ async function bundle(args: string[], io: Io, forcePicker: boolean): Promise<num
       io.err("--context-window must be a whole number of tokens, 1000 or more.\n");
       return 2;
     }
+  }
+  let maxBundleBytes = DEFAULT_MAX_BUNDLE_BYTES;
+  if (values["max-bundle-size"] !== undefined) {
+    const parsed = parseBundleSize(values["max-bundle-size"]);
+    if (parsed === null) {
+      io.err("--max-bundle-size must be a positive whole number of bytes, MiB or GiB (for example 512MiB).\n");
+      return 2;
+    }
+    maxBundleBytes = parsed;
   }
   const usePicker = positionals.length === 0;
   if (usePicker && !(io.interactive && io.ask)) {
@@ -250,6 +275,8 @@ async function bundle(args: string[], io: Io, forcePicker: boolean): Promise<num
     const built = buildBundle(snapshot, ids, {
       attachmentsDir: values.attachments,
       contextWindow,
+      maxBundleBytes,
+      warnAboveBytes: io.warnAboveBytes,
       appVersion: pkg.version,
       children: !values["no-children"],
       mask,
