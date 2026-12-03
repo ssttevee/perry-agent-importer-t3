@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkSchema } from "../src/reader/schema.ts";
 import { ReaderError, resolveDatabasePath, takeSnapshot } from "../src/reader/snapshot.ts";
@@ -72,7 +72,7 @@ describe("the snapshot", () => {
 
   test("a file that is not a database gives a clear error", () => {
     const bad = join(temp.dir, "bad.sqlite");
-    Bun.write(bad, "this is not a database, but it is long enough to look like a file\n".repeat(20));
+    writeFileSync(bad, "this is not a database, but it is long enough to look like a file\n".repeat(20));
     expect(() => takeSnapshot(bad)).toThrow(/cannot read the T3 database/);
   });
 });
