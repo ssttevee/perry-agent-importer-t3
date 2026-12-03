@@ -2,16 +2,28 @@ import { parseArgs } from "node:util";
 import { BundleError, buildBundle } from "./bundle/build.ts";
 import { writeBundleFile } from "./bundle/write.ts";
 import { DEFAULT_CONTEXT_WINDOW, ConvertError } from "./convert/session.ts";
+import { MASK_WARNING, describeMask, newMaskStats } from "./convert/mask.ts";
 import { stripControl } from "./convert/util.ts";
+import { pickThreads, type PickGroup } from "./picker.ts";
+import {
+  UploadError, describeFailure, importUrl, isLoopback, readToken, summarizeBundle, uploadBundle,
+} from "./upload.ts";
 import { lookupGit } from "./reader/git.ts";
 import { checkSchema } from "./reader/schema.ts";
 import { ReaderError, resolveDatabasePath, takeSnapshot } from "./reader/snapshot.ts";
-import { readProjects, readThreads } from "./reader/t3.ts";
+import { readProjects, readThreads, type T3Thread } from "./reader/t3.ts";
+import type { Snapshot } from "./reader/snapshot.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export interface Io {
   out(text: string): void;
   err(text: string): void;
+  /** Ask the user a question. Return `null` at the end of the input. Absent when there is no input. */
+  ask?(prompt: string): Promise<string | null>;
+  /** `true` when a person reads the output and types the answers (a terminal). */
+  interactive?: boolean;
+  /** The environment variables. The default is `process.env`. */
+  env?: Record<string, string | undefined>;
 }
 
 const USAGE = `Usage: perry-agent-importer-t3 <command> [options]
@@ -19,16 +31,30 @@ const USAGE = `Usage: perry-agent-importer-t3 <command> [options]
 Commands:
   list [--project <name>] [--json] [--archived]
       Show the root threads of T3 Code, grouped by project.
-  bundle <thread id>... --out <file.tar> [--force]
-      Write a Perry import bundle (perry-import-v1) for the threads.
+  bundle [<thread id>...] --out <file.tar> [--force] [--archived] [--no-children] [--mask]
+      Write a Perry import bundle (perry-import-v1). The bundle holds each thread with its
+      child threads (delegates, side chats and forks). With no thread id, in a terminal, the
+      picker opens. It groups the threads by project and hides archived threads.
+  pick --out <file.tar> [--project <name>] [--archived] [--no-children] [--mask]
+      Always open the picker. The same as "bundle" with no thread id.
+  upload <file.tar> --server <url> --workspace <id> [--token-file <file>] [--token-env <name>] [--yes]
+      Send a bundle to a Perry server. The token comes from a file or from an environment
+      variable (default PERRY_TOKEN). It never comes from an argument. The tool warns that the
+      bundle holds full transcripts and asks you to confirm. --yes confirms in a script.
 
 Options for all commands:
   --db <path>               The T3 database file, or the folder that holds statev2.sqlite.
                             Default: ~/.t3/userdata
-Options for bundle:
+Options for bundle and pick:
   --attachments <folder>    The folder of the T3 attachment files. Default: <T3 folder>/attachments
   --context-window <tokens> The context window that the digest of a long thread plans for.
                             Default: ${DEFAULT_CONTEXT_WINDOW}
+  --no-children             Leave out the child threads.
+  --mask                    Replace common patterns of secrets (API keys, tokens, private keys)
+                            in the text. MASKING IS NOT RELIABLE: it finds only common patterns.
+                            Attachment files and images are not masked. Read the bundle before
+                            you upload it.
+Environment for upload: PERRY_SERVER, PERRY_WORKSPACE (instead of --server and --workspace).
   --version, --help
 `;
 
@@ -114,7 +140,54 @@ function list(args: string[], io: Io): number {
   }
 }
 
-function bundle(args: string[], io: Io): number {
+/** The root threads that the picker shows, grouped by project. */
+function pickGroups(snapshot: Snapshot, opts: { archived: boolean; project?: string }): PickGroup[] {
+  checkSchema(snapshot.db);
+  const projects = new Map(readProjects(snapshot.db).map((p) => [p.id, p]));
+  const all = readThreads(snapshot.db);
+  const wanted = opts.project?.toLowerCase();
+  const childCount = new Map<string, number>();
+  const parentOf = new Map<string, T3Thread>(all.map((t) => [t.id, t]));
+  for (const t of all) {
+    if (t.isRoot || t.deleted) continue;
+    // Count the child for its root.
+    let cur: T3Thread | undefined = t;
+    const seen = new Set<string>();
+    while (cur && cur.parentId !== null && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      cur = parentOf.get(cur.parentId);
+    }
+    if (cur && cur.parentId === null) childCount.set(cur.id, (childCount.get(cur.id) ?? 0) + 1);
+  }
+  const byProject = new Map<string, PickGroup>();
+  for (const t of all) {
+    if (t.deleted || !t.isRoot) continue;
+    if (t.archived && !opts.archived) continue;
+    const project = projects.get(t.projectId);
+    if (!project || project.deleted) continue;
+    if (wanted !== undefined && project.title.toLowerCase() !== wanted && project.id !== opts.project) continue;
+    let group = byProject.get(t.projectId);
+    if (!group) {
+      const found = lookupGit(project.workspaceRoot);
+      group = { projectId: project.id, title: project.title, blockedReason: found.ok ? null : found.reason, threads: [] };
+      byProject.set(t.projectId, group);
+    }
+    group.threads.push({
+      id: t.id,
+      title: t.title,
+      updatedAt: t.updatedAt,
+      provider: t.provider,
+      sizeBytes: t.sizeBytes,
+      archived: t.archived,
+      childCount: childCount.get(t.id) ?? 0,
+    });
+  }
+  const groups = [...byProject.values()].sort((a, b) => a.title.localeCompare(b.title));
+  for (const g of groups) g.threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return groups;
+}
+
+async function bundle(args: string[], io: Io, forcePicker: boolean): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     options: {
@@ -123,11 +196,19 @@ function bundle(args: string[], io: Io): number {
       force: { type: "boolean", default: false },
       attachments: { type: "string" },
       "context-window": { type: "string" },
+      archived: { type: "boolean", default: false },
+      project: { type: "string" },
+      "no-children": { type: "boolean", default: false },
+      mask: { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
   if (!values.out) {
     io.err("Give the output file with --out <file.tar>.\n");
+    return 2;
+  }
+  if (forcePicker && positionals.length > 0) {
+    io.err("The command pick takes no thread id. Use bundle <thread id>... for ids.\n");
     return 2;
   }
   let contextWindow: number | undefined;
@@ -138,16 +219,37 @@ function bundle(args: string[], io: Io): number {
       return 2;
     }
   }
+  const usePicker = positionals.length === 0;
+  if (usePicker && !(io.interactive && io.ask)) {
+    io.err("Give at least one thread id, or run the command in a terminal to use the picker.\n");
+    return 2;
+  }
   const snapshot = takeSnapshot(resolveDatabasePath(values.db));
   try {
-    const built = buildBundle(snapshot, positionals, {
+    let ids = positionals;
+    if (usePicker) {
+      const picked = await pickThreads(pickGroups(snapshot, { archived: values.archived ?? false, project: values.project }), {
+        out: (t) => io.out(t),
+        ask: io.ask!,
+      });
+      if (picked === null || picked.length === 0) {
+        io.out("Nothing selected. The tool wrote no bundle.\n");
+        return 1;
+      }
+      ids = picked;
+    }
+    const mask = values.mask ? newMaskStats() : undefined;
+    const built = buildBundle(snapshot, ids, {
       attachmentsDir: values.attachments,
       contextWindow,
       appVersion: pkg.version,
+      children: !values["no-children"],
+      mask,
     });
     writeBundleFile(values.out, built.files, values.force ?? false);
     io.out(`Wrote ${values.out}: ${built.threads.length} thread(s), ${built.files.length} file(s).\n`);
     for (const w of built.warnings) io.out(`Warning: ${w}\n`);
+    if (mask) io.out(`${describeMask(mask)}\nWarning: ${MASK_WARNING}\n`);
     io.out(
       "Notice: the bundle holds full transcripts. It can hold secrets, such as keys and passwords in tool output. Read it before you share it.\n",
     );
@@ -157,15 +259,91 @@ function bundle(args: string[], io: Io): number {
   }
 }
 
+function formatBytes(bytes: number): string {
+  return formatSize(bytes);
+}
+
+async function upload(args: string[], io: Io): Promise<number> {
+  if (args.some((a) => a === "--token" || a.startsWith("--token="))) {
+    io.err(
+      "Do not give the token as an argument. Other users can see arguments (for example with ps).\n" +
+        "Set the environment variable PERRY_TOKEN, or use --token-file <file>.\n",
+    );
+    return 2;
+  }
+  const { values, positionals } = parseArgs({
+    args,
+    options: {
+      server: { type: "string" },
+      workspace: { type: "string" },
+      "token-file": { type: "string" },
+      "token-env": { type: "string" },
+      yes: { type: "boolean", default: false },
+    },
+    allowPositionals: true,
+  });
+  const env = io.env ?? process.env;
+  if (positionals.length !== 1) {
+    io.err("Give one bundle file: upload <file.tar> --server <url> --workspace <id>.\n");
+    return 2;
+  }
+  const file = positionals[0]!;
+  const server = values.server ?? env.PERRY_SERVER;
+  const workspace = values.workspace ?? env.PERRY_WORKSPACE;
+  if (!server || !workspace) {
+    io.err("Give --server <url> and --workspace <id> (or set PERRY_SERVER and PERRY_WORKSPACE).\n");
+    return 2;
+  }
+  const url = importUrl(server, workspace);
+  const token = readToken({ tokenFile: values["token-file"], tokenEnv: values["token-env"], env });
+  const summary = summarizeBundle(file);
+
+  io.out(
+    `The bundle ${file} (${formatBytes(summary.bytes)}) holds the full transcripts of ${summary.threads} thread(s) in ${summary.projects} project(s).\n` +
+      "A transcript can hold secrets, such as keys and passwords in tool output, and private code.\n" +
+      `The upload goes to ${url.origin}, workspace ${workspace}.\n`,
+  );
+  if (url.protocol === "http:" && !isLoopback(url)) {
+    io.out("Warning: the server URL does not use https. The token and the transcripts go over the network without encryption.\n");
+  }
+  if (!values.yes) {
+    if (!(io.interactive && io.ask)) {
+      io.err("Not confirmed. Add --yes to upload from a script.\n");
+      return 1;
+    }
+    const answer = (await io.ask("Upload this bundle? Type yes to continue: "))?.trim().toLowerCase();
+    if (answer !== "yes" && answer !== "y") {
+      io.out("Cancelled. Nothing was sent.\n");
+      return 1;
+    }
+  }
+
+  const result = await uploadBundle({ file, url, token });
+  if (!result.ok) {
+    io.err(describeFailure(result).join("\n") + "\n");
+    return 1;
+  }
+  const { answer } = result;
+  io.out(`Imported ${answer.sessions.length} session(s)`);
+  io.out(answer.source ? ` (written by ${answer.source.app} ${answer.source.version}):\n` : ":\n");
+  for (const s of answer.sessions) io.out(`  ${s.key} -> session ${s.session_id}\n`);
+  for (const w of answer.warnings) io.out(`Warning: ${w}\n`);
+  return 0;
+}
+
 /** Run a command. Return the exit code. */
-export function run(argv: string[], io: Io): number {
+export async function run(argv: string[], io: Io): Promise<number> {
   const [command, ...rest] = argv;
   try {
     switch (command) {
       case "list":
         return list(rest, io);
       case "bundle":
-        return bundle(rest, io);
+        return await bundle(rest, io, false);
+      case "pick":
+        return await bundle(rest, io, true);
+      case "upload":
+        return await upload(rest, io);
       case "--version":
       case "-v":
         io.out(`${pkg.version}\n`);
@@ -185,7 +363,7 @@ export function run(argv: string[], io: Io): number {
       io.err(`The tool wrote no bundle:\n${error.problems.map((p) => `- ${p}`).join("\n")}\n`);
       return 1;
     }
-    if (error instanceof ReaderError || error instanceof ConvertError) {
+    if (error instanceof ReaderError || error instanceof ConvertError || error instanceof UploadError) {
       io.err(`Error: ${error.message}\n`);
       return 1;
     }
