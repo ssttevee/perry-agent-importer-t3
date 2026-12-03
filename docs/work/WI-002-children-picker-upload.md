@@ -1,9 +1,9 @@
 # WI-002: Children, picker, mask step and upload
 
-- Status: todo
+- Status: in-progress
 - Plan item: I5
 - Depends on: WI-001, Perry WI-130
-- Branch:
+- Branch: ssttevee/children-upload
 
 ## Goal
 
