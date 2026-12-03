@@ -31,6 +31,14 @@ User docs (install, list, bundle, login, upload, limits, what is lost). A `login
 - Codex review (gpt-6.1-terra, high) found 3 items. All three are fixed. (1) The tool printed the `code` and `message` of an error answer, which could echo the sign-in code: it now prints the status and a fixed hint. (2) A timeout while the tool read the answer body gave a wrong error: it now says timeout. (3) A very large `--timeout` could make the timer fire at once: the tool now refuses values above 2147483 seconds. The reviewer could not run the tests in its sandbox (local listeners were refused). I ran them.
 - Not done: scope item 3 (the live check). It is open for the orchestrator. The `login` command has not run against a real Perry server. The README did not name the project form of the Perry app, because I did not check its labels.
 
+Live check (orchestrator, 2026-12-03):
+
+- Server: Perry `0.0.2-dev.5` (Perry WI-134 and WI-135), one container, `PERRY_API_MAX_IMPORT_BYTES` set to 512 MiB. The workspace needed a project with the same git remote first (added with the REST call of the README).
+- First run: the main thread of one large T3 thread, without children (56 MB). The upload worked in 2 s. The session did not start, because Perry stored it as `idle` (fixed in Perry WI-134).
+- Second run: the same thread with all children, `--max-bundle-size 512MiB`: 471 threads (1 root, 464 delegates, 5 side chats, 1 fork), 368 MiB. The upload worked in 25 s, with 471 sessions and 425 children listed under the root. A delegate starts and shows its history.
+- The history of the root (a 59 MB session file) does not load: 504 `runner_timeout`. Perry WI-136 works on it.
+- Not checked yet: a prompt that resumes the root, and the `login` command against the real server (a token from the same sign-in flow was used).
+
 ## Follow-ups
 
 - Scope item 3: the live import and the check that pi resumes the session (orchestrator). During it, run `login` against the real server once and check the real answer fields (`user`, `expires_at`).
