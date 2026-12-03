@@ -52,7 +52,7 @@ export interface ThreadSpec {
   deleted?: boolean;
   branch?: string | null;
   /** Make the thread a delegate or a fork. */
-  parent?: { id: string; relationship: "subagent" | "fork"; sideChat?: boolean };
+  parent?: { id: string; relationship: "subagent" | "fork"; sideChat?: boolean; forkRunId?: string };
 }
 
 export interface RunSpec {
@@ -149,7 +149,13 @@ export class FixtureBuilder {
             ...(spec.parent.sideChat ? { sideChat: true } : {}),
           }
         : { rootThreadId: spec.id },
-      ...(spec.parent ? { forkedFrom: { type: "node", nodeId: "node-1" } } : {}),
+      ...(spec.parent
+        ? {
+            forkedFrom: spec.parent.forkRunId
+              ? { type: "run", threadId: spec.parent.id, runId: spec.parent.forkRunId }
+              : { type: "node", nodeId: "node-1" },
+          }
+        : {}),
     };
     this.db
       .query(
@@ -332,5 +338,96 @@ export function buildStandardFixture(root: string): FixtureBuilder {
       f.addItem(IDS.long, { type: "file_change", runId: "run-l1", payload: { fileName: `src/file${i}.ts`, oldStr: "a", newStr: "b" } });
     }
   }
+  return f;
+}
+
+/** The ids of the children fixture. */
+export const CIDS = {
+  alpha: "proj-alpha",
+  other: "proj-other",
+  root: "c-root",
+  delegate: "c-delegate",
+  nested: "c-nested",
+  fork: "c-fork",
+  forkOfFork: "c-fork2",
+  noRun: "c-norun",
+  side: "c-side",
+  sideOfDelegate: "c-side-of-delegate",
+  deleted: "c-deleted",
+  deletedChild: "c-deleted-child",
+  archived: "c-archived",
+  missingCall: "c-missing-call",
+  elsewhere: "c-elsewhere",
+} as const;
+
+/** A fake token that has the form of a GitHub token. It is made at run time and it is not real. */
+export const FAKE_TOKEN = `gh${"p_"}${"A1b2".repeat(9)}`;
+
+/**
+ * One root thread with all kinds of children: delegates, a side chat, forks, a fork of a fork,
+ * nested threads, a deleted child, an archived child, a child with no call in its parent, a
+ * fork with no usable run and a child of another project.
+ */
+export function buildChildrenFixture(root: string): FixtureBuilder {
+  const f = new FixtureBuilder(root);
+  f.addProject({ id: CIDS.alpha, title: "Alpha", remote: "https://example.test/org/alpha.git", defaultBranch: "main" });
+  f.addProject({ id: CIDS.other, title: "Other", remote: "https://example.test/org/other.git" });
+  f.addAttachment("att-early", "early notes\n", ".txt");
+  f.addAttachment("att-late", "late notes\n", ".txt");
+
+  f.addThread({ id: CIDS.root, projectId: CIDS.alpha, title: "Main work" });
+  for (const r of ["r1", "r2", "r3"]) f.addRun(CIDS.root, { id: `root-${r}` });
+  const m = (run: string, type: string, payload: Record<string, unknown>) =>
+    f.addItem(CIDS.root, { type, runId: `root-${run}`, payload });
+  m("r1", "user_message", {
+    text: `Start the work. The key is ${FAKE_TOKEN} for the test.`,
+    attachments: [{ type: "file", id: "att-early", name: "early.txt", mimeType: "text/plain", sizeBytes: 12 }],
+  });
+  m("r1", "assistant_message", { text: "I will start." });
+  for (const [id, title] of [[CIDS.delegate, "Delegate one"], [CIDS.deleted, "Deleted delegate"], [CIDS.archived, "Archived delegate"], [CIDS.elsewhere, "Other project delegate"]]) {
+    m("r1", "subagent", { subagentId: `sub-${id}`, origin: "app_owned", childThreadId: id, prompt: `Do ${title}.`, result: "Done.", title });
+  }
+  m("r2", "user_message", { text: "Second question." });
+  m("r2", "assistant_message", { text: "Second answer." });
+  m("r2", "command_execution", { input: "echo two", output: "two", exitCode: 0 });
+  m("r3", "user_message", {
+    text: "Third question.",
+    attachments: [{ type: "file", id: "att-late", name: "late.txt", mimeType: "text/plain", sizeBytes: 11 }],
+  });
+  m("r3", "assistant_message", { text: "Third answer." });
+
+  // Delegates and what is nested in them.
+  f.addThread({ id: CIDS.delegate, projectId: CIDS.alpha, title: "Delegate one", parent: { id: CIDS.root, relationship: "subagent" } });
+  f.addRun(CIDS.delegate, { id: "del-r1" });
+  f.addItem(CIDS.delegate, { type: "user_message", runId: "del-r1", payload: { text: "Do Delegate one." } });
+  f.addItem(CIDS.delegate, { type: "subagent", runId: "del-r1", payload: { subagentId: "sub-n", origin: "provider_native", childThreadId: CIDS.nested, prompt: "Go deeper.", result: "Deeper done.", title: "Nested" } });
+  f.addItem(CIDS.delegate, { type: "assistant_message", runId: "del-r1", payload: { text: "Delegate one is done." } });
+  f.addThread({ id: CIDS.nested, projectId: CIDS.alpha, title: "Nested thread", parent: { id: CIDS.delegate, relationship: "subagent" } });
+  f.addItem(CIDS.nested, { type: "user_message", payload: { text: "Go deeper." } });
+  f.addThread({ id: CIDS.sideOfDelegate, projectId: CIDS.alpha, title: "Side chat of a delegate", parent: { id: CIDS.delegate, relationship: "fork", sideChat: true, forkRunId: "del-r1" } });
+  f.addItem(CIDS.sideOfDelegate, { type: "user_message", payload: { text: "A question about the delegate." } });
+
+  // Forks and a side chat of the root.
+  f.addThread({ id: CIDS.fork, projectId: CIDS.alpha, title: "A fork", parent: { id: CIDS.root, relationship: "fork", forkRunId: "root-r1" } });
+  f.addRun(CIDS.fork, { id: "fork-r1" });
+  f.addItem(CIDS.fork, { type: "user_message", runId: "fork-r1", payload: { text: "Try another way." } });
+  f.addItem(CIDS.fork, { type: "assistant_message", runId: "fork-r1", payload: { text: "Another way works." } });
+  f.addThread({ id: CIDS.forkOfFork, projectId: CIDS.alpha, title: "A fork of the fork", parent: { id: CIDS.fork, relationship: "fork", forkRunId: "fork-r1" } });
+  f.addItem(CIDS.forkOfFork, { type: "user_message", payload: { text: "And a third way." } });
+  f.addThread({ id: CIDS.noRun, projectId: CIDS.alpha, title: "A fork with no run", parent: { id: CIDS.fork, relationship: "fork", forkRunId: "run-that-is-gone" } });
+  f.addItem(CIDS.noRun, { type: "user_message", payload: { text: "Where do I start?" } });
+  f.addThread({ id: CIDS.side, projectId: CIDS.alpha, title: "A side chat", parent: { id: CIDS.root, relationship: "fork", sideChat: true, forkRunId: "root-r2" } });
+  f.addItem(CIDS.side, { type: "user_message", payload: { text: "A side question." } });
+
+  // A deleted child with a living child, an archived child, a child with no call, a child of another project.
+  f.addThread({ id: CIDS.deleted, projectId: CIDS.alpha, title: "Deleted delegate", deleted: true, parent: { id: CIDS.root, relationship: "subagent" } });
+  f.addThread({ id: CIDS.deletedChild, projectId: CIDS.alpha, title: "Child of a deleted thread", parent: { id: CIDS.deleted, relationship: "subagent" } });
+  f.addItem(CIDS.deletedChild, { type: "user_message", payload: { text: "I still exist." } });
+  f.addThread({ id: CIDS.archived, projectId: CIDS.alpha, title: "Archived delegate", archived: true, parent: { id: CIDS.root, relationship: "subagent" } });
+  f.addItem(CIDS.archived, { type: "user_message", payload: { text: "Old delegate work." } });
+  f.addThread({ id: CIDS.missingCall, projectId: CIDS.alpha, title: "Delegate with no call", parent: { id: CIDS.root, relationship: "subagent" } });
+  f.addItem(CIDS.missingCall, { type: "user_message", payload: { text: "Who called me?" } });
+  f.addThread({ id: CIDS.elsewhere, projectId: CIDS.other, title: "Other project delegate", parent: { id: CIDS.root, relationship: "subagent" } });
+  f.addItem(CIDS.elsewhere, { type: "user_message", payload: { text: "Elsewhere." } });
   return f;
 }
