@@ -9,3 +9,4 @@ The plan is in the Perry repository, `docs/research/t3-import.md` section 9.2. I
 | [WI-003](WI-003-docs-live-check.md) | Docs and a live check with a Perry server | I6 | WI-002 | in-progress |
 | [WI-004](WI-004-windows-tests.md) | Five tests fail on Windows | – | WI-001 | done |
 | [WI-005](WI-005-fork-attachment-refs.md) | Keep attachment references in the copied part of a fork | – | WI-002, Perry WI-133 | done |
+| [WI-006](WI-006-bundle-size-option.md) | An option for the size limit of a bundle | – | WI-002, Perry WI-135 | todo |
